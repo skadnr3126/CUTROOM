@@ -14,6 +14,9 @@ use uuid::Uuid;
     deny_unknown_fields
 )]
 pub(crate) enum SceneTool {
+    SetScript {
+        text: String,
+    },
     DeleteCaption {
         start_ms: u64,
         end_ms: u64,
@@ -60,6 +63,13 @@ impl SceneTool {
         }
         let before = scene.settings.clone();
         match self {
+            Self::SetScript { text } => {
+                if scene.settings.text == text {
+                    return Ok(None);
+                }
+                scene.settings.text = text;
+                scene.revision += 1;
+            }
             Self::DeleteCaption { start_ms, end_ms } => {
                 if let Some(track) = scene.settings.caption_ass.as_mut() {
                     track.source = super::ass::delete(&track.source, start_ms, end_ms)?;

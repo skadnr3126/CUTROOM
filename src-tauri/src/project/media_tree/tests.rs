@@ -143,11 +143,23 @@ fn migration_and_external_moves_preserve_scene_source_and_missing_state() {
             .iter()
             .any(|a| a.name == "새 파일.png" && a.folder_id == Some(folder))
     );
-    store.edit(Edit::RemoveSource { id }).unwrap();
+    let second = p.assets.iter().find(|asset| asset.id != id).unwrap().id;
+    let remove = |ids: Vec<Uuid>| {
+        store.edit(serde_json::from_value(json!({"type": "removeSources", "ids": ids})).unwrap())
+    };
+    assert!(remove(vec![id, Uuid::nil()]).is_err());
+    assert!(root.join("다시 찾음.png").is_file());
+    assert!(root.join("아이콘/새 파일.png").is_file());
+    remove(vec![id, second, id]).unwrap();
     assert!(!root.join("다시 찾음.png").exists());
+    assert!(!root.join("아이콘/새 파일.png").exists());
     let (p, _) = store.sync_media().unwrap();
-    assert!(p.asset(id).unwrap().path_in(&root).is_file());
     assert_eq!(p.assets.len(), 2);
+    for asset in &p.assets {
+        assert!(asset.removed_from_bin);
+        assert_eq!(fs::read(asset.path_in(&root)).unwrap(), png);
+    }
+    assert_eq!(p.scenes[0].settings.visual.unwrap().source.asset_id, id);
 }
 
 #[test]

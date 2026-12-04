@@ -1,4 +1,5 @@
 use super::{
+    clip_lineage::Parent,
     model::{Asset, Kind, MIN_DURATION_MS, Project, SceneClip, VideoTrim},
     undo::Inverse,
 };
@@ -33,7 +34,7 @@ fn source_time(
 }
 
 pub(super) fn split_main(
-    project: &Project,
+    project: &mut Project,
     clips: &mut Vec<SceneClip>,
     index: usize,
     at_ms: u64,
@@ -59,6 +60,13 @@ pub(super) fn split_main(
     if let Some(trim) = &mut left.visual.trim {
         trim.out_ms = cut;
     }
+    project.clip_lineage.insert(
+        right.id,
+        Parent {
+            clip_id: left.id,
+            offset_ms: at_ms,
+        },
+    );
     clips.splice(index..=index, [left, right]);
     Ok(())
 }
@@ -114,6 +122,13 @@ pub(super) fn apply(
         right.duration_ms -= at_ms;
         right.in_ms = cut;
         left.duration_ms = at_ms;
+        project.clip_lineage.insert(
+            right.id,
+            Parent {
+                clip_id: left.id,
+                offset_ms: at_ms,
+            },
+        );
         settings.overlays.splice(pos..=pos, [left, right]);
     }
     project.edit_scene(scene_id, expected, settings)?;

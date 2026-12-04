@@ -142,7 +142,7 @@ pub(super) fn reconcile(
         .assets
         .iter()
         .enumerate()
-        .filter(|(_, a)| !a.removed_from_bin)
+        .filter(|(_, a)| !a.removed_from_bin && a.shared_source_id.is_none())
     {
         let key = a.project_relative_file().to_lowercase();
         if a.missing {
@@ -156,7 +156,7 @@ pub(super) fn reconcile(
         .assets
         .iter()
         .enumerate()
-        .filter(|(_, a)| !a.removed_from_bin)
+        .filter(|(_, a)| !a.removed_from_bin && a.shared_source_id.is_none())
     {
         if let Some(d) = &a.disk {
             old_keys.entry(d.key.clone()).or_default().push(i);
@@ -260,6 +260,12 @@ pub(super) fn reconcile(
         }
     }
     for a in &mut p.assets {
+        if a.shared_source_id.is_some() {
+            let missing = !a.expected_path(&store.media_dir()).is_file();
+            changed |= a.missing != missing;
+            a.missing = missing;
+            continue;
+        }
         if a.removed_from_bin {
             continue;
         }

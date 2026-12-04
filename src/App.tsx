@@ -1,3 +1,5 @@
+import { SharedGuidelines } from "./editor/SharedGuidelines";
+import { useSharedLibrary } from "./editor/useSharedLibrary";
 import { captureExternalDrop, type ExternalDrop } from "./editor/dropTree";
 import { useEffect, useRef, useState } from "react";
 import { useSceneRename } from "./editor/SceneTitleInput";
@@ -11,13 +13,10 @@ import { useImagePaste } from "./editor/useImagePaste";
 import { Brand, ProjectHome } from "./editor/ProjectHome";
 import { openSession, type EditorSeek, type ProjectSession } from "./editor/projectSession";
 import { useScriptDraft } from "./editor/scriptDraft";
+import { useSceneScriptAutosave } from "./editor/useSceneScriptAutosave";
 import "./App.css";
 
-type Draft = { revision: number; text: string; notes: string };
-
-function savedWriting(scene: Scene): Draft {
-  return { revision: scene.revision, text: scene.text, notes: scene.notes ?? "" };
-}
+type NoteDraft = { original: string; notes: string };
 
 export default function App() {
   const [session,setSession] = useState<ProjectSession | null>(null);
@@ -33,7 +32,7 @@ export default function App() {
 function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:EditorSeek}) {
   const [leaving, setLeaving] = useState(false);
   const [captureBusy,setCaptureBusy] = useState(false);
-  const { view, task, relinkSource, notice, setNotice, load, edit, importMedia, captureRegion, saveRecording, readScriptFile, exportMp4, saveClip } = useProject();
+  const { view, task, relinkSource, notice, setNotice, load, edit, saveSceneScript, importMedia, captureRegion, saveRecording, readScriptFile, exportMp4, saveClip } = useProject();
   const [sceneId, setSceneId] = useState<string | null>(null);
   const [recordingTrack, setRecordingTrack] = useState<MediaStreamTrack | null>(null);
   const [folderView, setFolderView] = useState<string | null>(null);
@@ -41,28 +40,33 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
   const [mode, setMode] = useState<"timeline" | "source">("timeline");
   const [selectionVersion, bumpSelection] = useState(0);
   const [timelineJump, setTimelineJump] = useState<ScriptJump | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [drafts, setDrafts] = useState<Record<string, NoteDraft>>({});
   const confirmingRemoval = useRef(false);
   const project = view?.project ?? emptyProject;
+  const shared = useSharedLibrary(view?.mediaExtensions ?? [], setNotice);
   const folders = project.folders ?? [];
   const activeFolder = folders.some(f => f.id === folderView) ? folderView : null;
   const script = useScriptDraft(project.scenes, session);
+  const writing = useSceneScriptAutosave(session.id, project.scenes, !!view, saveSceneScript);
   const scene = project.scenes.find((entry) => entry.id === sceneId) ?? project.scenes[0] ?? null;
-  const source = project.assets.find((entry) => entry.id === sourceId && !entry.removedFromBin) ?? null;
-  const activity = [task, recordingTrack && "화면 녹화 중"].filter(Boolean).join(" · ");
+  const source = (shared.scope === "shared" ? shared.entries : project.assets)
+    .find(entry => entry.id === sourceId && !entry.removedFromBin) ?? null;
+  const scriptStatus = writing.failures.size ? "대본 저장 확인 필요" : writing.drafts.size ? "대본 저장 대기 중" : null;
+  const activity = [task ?? scriptStatus, shared.activity, recordingTrack && "화면 녹화 중"].filter(Boolean).join(" · ");
   useEffect(() => { if (session.notice) setNotice({text:session.notice}); }, [session]);
-  const busy = !!task || !view || leaving;
-  const draft = scene ? draftFor(scene) ?? savedWriting(scene) : null;
-  const dirty = !!scene && !!draftFor(scene);
+  const busy = !!task || !!shared.activity || !view || leaving;
+  const note = scene && draftFor(scene);
+  const scriptSaving = task === "대본 저장 중";
 
   async function goHome() {
-    if (leaving || task || captureBusy) return;
+    if (leaving || (task && !scriptSaving) || captureBusy || shared.activity) return;
     if (project.scenes.some(target => draftFor(target))) {
-      setNotice({text:"수정 중인 구간 대본을 저장하거나 취소한 뒤 홈으로 돌아가 주세요."});
+      setNotice({text:"수정 중인 기타 특이 사항을 저장한 뒤 홈으로 돌아가 주세요."});
       return;
     }
     setLeaving(true);
     try {
+      if (!await writing.flush()) throw new Error("구간 대본의 자동 저장 상태를 확인해 주세요.");
       await script.flush();
       window.location.replace(window.location.pathname);
     } catch (error) {
@@ -73,7 +77,7 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
 
   function draftFor(target: Scene) {
     const pending = drafts[target.id];
-    return pending?.revision === target.revision ? pending : undefined;
+    return pending?.original === (target.notes ?? "") ? pending : undefined;
   }
 
   function chooseScene(id: string, showEditor = true) {
@@ -95,7 +99,6 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
     }
     const next = await edit({ type: "renameScene", id, expected: target.revision, name: value });
     if (!next) return false;
-    rebaseTimelineDrafts(next);
     return true;
   });
 
@@ -112,18 +115,22 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
 
   useImagePaste(images => {
     if (busy) setNotice({ text: "현재 작업이 끝난 뒤 이미지를 다시 붙여넣어 주세요." });
+    else if (shared.scope === "shared") void shared.importFiles(images);
     else void importToBin(images);
   });
 
   function updateDraft(field: "text" | "notes", value: string) {
-    if (!scene || busy) return;
+    if (!scene) return;
+    if (field === "text") {
+      if (!busy || (scriptSaving && !leaving)) writing.update(scene, value);
+      return;
+    }
+    if (busy) return;
     setDrafts(current => {
-      const saved = savedWriting(scene);
-      const existing = current[scene.id];
-      const updated = { ...(existing?.revision === scene.revision ? existing : saved), [field]: value };
       const next = { ...current };
-      if (updated.text === saved.text && updated.notes === saved.notes) delete next[scene.id];
-      else next[scene.id] = updated;
+      const original = scene.notes ?? "";
+      if (value === original) delete next[scene.id];
+      else next[scene.id] = { original, notes: value };
       return next;
     });
   }
@@ -182,42 +189,20 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
     const next = await edit({ type: "updateScene", id, expected: target.revision, settings });
     const saved = next?.scenes.find((entry) => entry.id === id);
     if (!saved) return;
-    rebaseDraft(target, saved);
     setMode("timeline");
-  }
-
-  function rebaseDraft(before: Scene, after: Scene) {
-    setDrafts(current => {
-      const pending = current[before.id];
-      if (pending?.revision !== before.revision) return current;
-      const next = { ...current };
-      const text = pending.text === before.text ? after.text : pending.text;
-      const notes = pending.notes === (before.notes ?? "") ? after.notes ?? "" : pending.notes;
-      if (text === after.text && notes === (after.notes ?? "")) delete next[before.id];
-      else next[before.id] = { revision: after.revision, text, notes };
-      return next;
-    });
-  }
-
-  function rebaseTimelineDrafts(next: Project) {
-    for (const after of next.scenes) {
-      const before = project.scenes.find(s => s.id === after.id);
-      if (before && before.revision !== after.revision) rebaseDraft(before, after);
-    }
   }
 
   async function undoTimeline() {
     const target = view?.undo;
     if (!target || busy || confirmingRemoval.current) return;
     const before = project.scenes.find(entry => entry.id === target.sceneId);
-    if (target.removesScene && before && draftFor(before)) {
-      setNotice({ text: "이 구간에 작성 중인 대본을 먼저 저장해 주세요." });
+    if (target.removesScene && before && (draftFor(before) || writing.drafts.has(before.id))) {
+      setNotice({ text: "구간을 되돌리기 전에 대본과 기타 특이 사항의 저장을 확인해 주세요." });
       return;
     }
     const next = await edit({ type: "undo", token: target.token });
     if (!next) return;
     const restored = next.scenes.find(entry => entry.id === target.sceneId);
-    rebaseTimelineDrafts(next);
     if (restored) chooseScene(restored.id, scene?.id !== restored.id);
     else if (before) forgetDraft(before.id);
   }
@@ -254,10 +239,11 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
       event.preventDefault();
       event.stopPropagation();
       if (busy) setNotice({ text: "현재 작업이 끝난 뒤 파일을 다시 놓아 주세요." });
+      else if (shared.scope === "shared") void shared.importFiles(captureExternalDrop(event.dataTransfer));
       else void importToBin(captureExternalDrop(event.dataTransfer));
     }}>
       <header className="studio-header">
-        <button className="brand" aria-label="컷룸 프로젝트 홈" title="프로젝트 홈으로 돌아가기" disabled={leaving || !!task || captureBusy} onClick={() => void goHome()}><Brand /></button>
+        <button className="brand" aria-label="컷룸 프로젝트 홈" title="프로젝트 홈으로 돌아가기" disabled={leaving || (!!task && !scriptSaving) || captureBusy || !!shared.activity} onClick={() => void goHome()}><Brand /></button>
         <div className="project-heading">
           <span>프로젝트</span>
           <form onSubmit={(event) => { event.preventDefault(); event.currentTarget.querySelector("input")?.blur(); }}>
@@ -273,6 +259,7 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
           </form>
         </div>
         <div className="studio-actions">
+          <SharedGuidelines />
           <span className={"local-state" + (activity ? " working" : "")} role="status" aria-live="polite" aria-atomic="true">
             <i aria-hidden="true" />{activity || (view ? "이 기기에 저장" : "프로젝트 열기")}
           </span>
@@ -289,10 +276,17 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
         <button className="text-button" aria-label="알림 닫기" onClick={() => setNotice(null)}>×</button>
       </div>}
       <EditorLayout>
-        <Stage initialSeek={initialSeek} folderControls={{ folders, active: activeFolder, open: setFolderView, edit: async action => !!await edit(action),
-          importFiles: (files, id) => void importToBin(files, id) }} recordingTrack={recordingTrack} project={project} mediaDir={view?.mediaDir ?? ""} scene={scene} selectionVersion={selectionVersion} source={source} mode={mode} onMode={setMode}
+        <Stage sharedLibrary={shared} onPlaceShared={async (target, asset, atMs, track, audioTarget) => {
+          if (!asset.sharedSourceId) return false;
+          const result = await edit({ type:"placeSharedSource", sharedSourceId:asset.sharedSourceId, sceneId:target.id,
+            expected:target.revision, atMs:Math.round(atMs), track, audioTarget, clipId:crypto.randomUUID() });
+          if (result) setMode("timeline");
+          return !!result;
+        }} initialSeek={initialSeek} folderControls={{ folders, active: activeFolder, open: setFolderView, edit: async action => !!await edit(action),
+          importFiles: (files, id) => void importToBin(files, id) }} recordingTrack={recordingTrack} project={project} mediaDir={view?.mediaDir ?? ""} scene={scene} selectionVersion={selectionVersion} source={source} mode={source ? mode : "timeline"} onMode={setMode}
+          editPoints={view?.editPoints ?? []} onEditPoint={action => { void edit(action); }}
           onBgmChange={clips => { void edit({type:"setBgm", expected:project.bgm ?? [], clips}); }}
-          captureControls={<CaptureControls onActivity={setCaptureBusy} onPreview={setRecordingTrack} busy={busy} ffmpegAvailable={!!view?.exportAvailable} onSave={id => saveRecording(id, activeFolder)}
+          captureActive={captureBusy} captureControls={<CaptureControls onActivity={setCaptureBusy} onPreview={setRecordingTrack} busy={busy} ffmpegAvailable={!!view?.exportAvailable} onSave={id => saveRecording(id, activeFolder)}
             onCapture={() => void captureRegion(activeFolder).then(id => { if (id) chooseSource(id); })} />}
           onChooseScene={(id) => { chooseScene(id, false); setTimelineJump({ sceneId: id }); }} onChooseSource={chooseSource} busy={busy}
           onChangePlacement={changePlacement}
@@ -301,7 +295,6 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
           onSaveClip={(id, revision, clipId) => void saveClip(id, revision, clipId, activeFolder).then((saved) => { if (saved) chooseSource(saved); })}
           onSceneTool={async (target, tool) => {
             const next = await edit({ type: "sceneTool", sceneId: target.id, expected: target.revision, tool });
-            if (next) rebaseTimelineDrafts(next);
             return next?.scenes.find(s=>s.id===target.id)?.revision ?? null;
           }}
           onVisualChange={storePlacement}
@@ -310,7 +303,6 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
               ? { ...operation, folderId: activeFolder } : operation;
             const next = await edit({ ...request, sceneId: target.id, expected: target.revision });
             if (!next) return false;
-            rebaseTimelineDrafts(next);
             setMode("timeline");
             if (operation.type === "cutClipRange" || operation.type === "deleteTrackRange") {
               setNotice({ text: operation.type === "cutClipRange" && operation.disposition === "library"
@@ -320,20 +312,23 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
           }}
           onRenameSource={async (id, name) => !!await edit({ type: "renameSource", id, name })}
           onRelinkSource={relinkSource}
-          onRemoveSource={(id) => void edit({ type: "removeSource", id }).then((next) => {
-            if (next && sourceId === id) { setSourceId(null); setMode("timeline"); }
-          })}
+          onRemoveSources={async (ids) => {
+            if (!await edit({ type: "removeSources", ids })) return false;
+            setSourceId(current => current && ids.includes(current) ? null : current);
+            return true;
+          }}
           onImport={() => void importToBin()}
           onLink={() => {
             if (scene && source) void changePlacement(scene.id, mediaTrack(source), source.id);
           }} />
-        <ScriptPanel script={script} scenes={project.scenes} scene={scene} draftText={draft?.text ?? ""} draftNotes={draft?.notes ?? ""} dirty={dirty} busy={busy}
+        <ScriptPanel script={script} scenes={project.scenes} scene={scene} writing={writing} scriptBusy={busy && (!scriptSaving || leaving)}
+          draftNotes={note?.notes ?? scene?.notes ?? ""} dirty={!!note} busy={busy}
           timelineJump={timelineJump} onChoose={chooseScene} rename={rename}
           onCreate={() => void edit({ type: "addScene" }).then(showAddedScene)}
           onReadText={readScriptFile}
           onAddSelection={async (text) => showAddedScene(await edit({ type: "addScene", text }), false)}
           onEdit={updateDraft}
-          onSave={() => { if (scene && draft) void saveScene(scene, { ...sceneSettings(scene), text: draft.text, notes: draft.notes }); }}
+          onSave={() => { if (scene && note) void saveScene(scene, { ...sceneSettings(scene), notes: note.notes }); }}
           onMove={moveScene}
           onRemove={removeScene} />
       </EditorLayout>

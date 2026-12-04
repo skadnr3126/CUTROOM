@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { readDropTree, type ExternalDrop } from "./dropTree";
 import { importDroppedMedia } from "./mediaDrop";
 
-export type SourceFolder = { id: string; parentId?: string; name: string };
+export type SourceFolder = { id: string; parentId?: string | null; name: string };
 export type FolderEdit =
   | { type: "createFolder"; id: string; name: string; parentId: string | null }
   | { type: "moveFolder"; id: string; parentId: string | null }
@@ -14,6 +14,8 @@ export type FolderEdit =
   | { type: "moveSources"; ids: string[]; folderId: string | null };
 
 export type Asset = {
+  sharedSourceId?: string;
+  sharedPath?: string;
   projectFile?: string;
   missing?: boolean;
   folderId?: string;
@@ -66,12 +68,20 @@ export type BgmClip = {
   sourceDurationMs?: number;
 };
 export type Project = { bgm?: BgmClip[]; folders?: SourceFolder[]; timelineJobs?: string[]; title: string; guidelineStyles: GuidelineStyle[]; selectedStyleId: string | null; guidelinesRevision: number; scenes: Scene[]; assets: Asset[] };
-type View = { mediaExtensions: string[]; project: Project; mediaDir: string; exportAvailable: boolean;
+export type EditPoint = {
+  number: number; sceneId: string; atMs: number | null; expected: number | null;
+  clipId: string | null; assetId: string | null; clipAtMs: number | null; problem: string | null;
+};
+export type EditPointEdit =
+  | { type: "addEditPoint"; sceneId: string; expected: number; atMs: number; clipId?: string }
+  | { type: "removeEditPoint"; number: number };
+type View = { sharedMediaDir?: string; editPoints: EditPoint[]; mediaExtensions: string[]; project: Project; mediaDir: string; exportAvailable: boolean;
   undo: { token: string; sceneId: string | null; removesScene: boolean } | null };
 
 export type NewAssRow = { templateLine: number; text: string };
 export type ClipVolumeTarget = { kind: "clip"; clipId: string } | { kind: "sceneAudio" };
 export type SceneTool = { type: "deleteCaption"; startMs: number; endMs: number } | { type: "addCaption"; atMs: number; text: string } | { type: "editAssRows"; edits: (CaptionCue & {line:number})[]; additions?: NewAssRow[] } | { type: "removeAssTrack" } | { type: "setAssTrack"; name: string; source: string } | { type: "setCaptionCues"; cues: CaptionCue[] } | { type: "duplicateClip"; clipId: string }
+  | { type: "setScript"; text: string }
   | { type: "setClipVolume"; target: ClipVolumeTarget; volume: number };
 
 export type CutDisposition = "discard" | "library";
@@ -80,14 +90,18 @@ export type CutRangeEdit =
   | { type: "cutClipRange"; disposition: CutDisposition; range: { clipId: string; startMs: number; endMs: number }; folderId?: string | null };
 export type ClipEdit = { type: "splitClip"; clipId: string; atMs: number } | CutRangeEdit;
 
+export type SharedPlacement = { type: "placeSharedSource"; sharedSourceId: string; sceneId: string; expected: number; atMs: number; track?: number; audioTarget?: "scene" | "bgm"; clipId: string };
+
 export type Edit =
+  | SharedPlacement
+  | EditPointEdit
   | { type: "setBgm"; expected: BgmClip[]; clips: BgmClip[] }
   | { type: "sceneTool"; sceneId: string; expected: number; tool: SceneTool }
   | FolderEdit
   | (ClipEdit & { sceneId: string; expected: number })
   | { type: "undo"; token: string }
   | { type: "renameSource"; id: string; name: string }
-  | { type: "removeSource"; id: string }
+  | { type: "removeSources"; ids: string[] }
   | { type: "rename"; title: string }
   | { type: "addScene"; text?: string }
   | { type: "renameScene"; id: string; expected: number; name: string }
@@ -99,9 +113,16 @@ export const assetLabels = { video: "영상", image: "이미지", audio: "음성
 export const sourceDragType = "application/x-cutroom-asset";
 export const emptyProject: Project = { title: "새 영상 프로젝트", guidelineStyles: [], selectedStyleId: null, guidelinesRevision: 0, scenes: [], assets: [] };
 
+export function withSharedPath(asset: Asset, sharedMediaDir?: string): Asset {
+  return asset.sharedSourceId && sharedMediaDir
+    ? { ...asset, sharedPath: sharedMediaDir + "/" + asset.sharedSourceId + "." + asset.extension }
+    : asset;
+}
+
 export function sourceUrl(directory: string, asset: Asset) {
   const projectDir = directory.replace(/[\\/\\\\]media[\\/\\\\]?$/i, "");
   if (asset.missing) return convertFileSrc(projectDir + '/.cutroom-offline/' + asset.id);
+  if (asset.sharedPath) return convertFileSrc(asset.sharedPath);
   return convertFileSrc(asset.projectFile ? `${projectDir}/${asset.projectFile}` : `${directory}/${asset.id}.${asset.extension}`);
 }
 
@@ -152,7 +173,14 @@ export function withClips(settings: SceneSettings, clips: SceneClip[]): SceneSet
 }
 
 export function useProject() {
-  const [view, setView] = useState<View | null>(null);
+  const [view, renderView] = useState<View | null>(null);
+  const latestView = useRef<View | null>(null);
+  function setView(next: View) {
+    const project = { ...next.project, assets: next.project.assets.map(asset => withSharedPath(asset, next.sharedMediaDir)) };
+    const resolved = { ...next, project };
+    latestView.current = resolved;
+    renderView(resolved);
+  }
   const [task, setTask] = useState<string | null>("프로젝트 여는 중");
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const working = useRef(false);
@@ -216,6 +244,20 @@ export function useProject() {
     const result = await run(label, () => invoke<View>("project_edit", { edit }));
     if (result) setView(result);
     return result?.project ?? null;
+  }
+
+  async function saveSceneScript(id: string, draft: { base: string; text: string }) {
+    while (currentTask.current) await currentTask.current;
+    const result = await run("대본 저장 중", async () => {
+      const scene = latestView.current?.project.scenes.find(entry => entry.id === id);
+      if (!scene) throw new Error("대본을 저장할 구간을 찾을 수 없습니다.");
+      if (scene.text === draft.text) return true;
+      if (scene.text !== draft.base) throw new Error("다른 곳에서 대본을 수정했습니다. 내 입력을 확인해 주세요.");
+      const edit: Edit = { type: "sceneTool", sceneId: id, expected: scene.revision, tool: { type: "setScript", text: draft.text } };
+      setView(await invoke<View>("project_edit", { edit }));
+      return true;
+    });
+    if (!result) throw new Error("자동 저장되지 않았습니다.");
   }
 
   async function relinkSource(assetId:string) {
@@ -285,5 +327,5 @@ export function useProject() {
     return run("대본 가져오는 중", () => invoke<string | null>("read_script_file"));
   }
 
-  return { view, task, relinkSource, notice, setNotice, load, edit, importMedia, captureRegion, saveRecording, readScriptFile, exportMp4, saveClip };
+  return { view, task, relinkSource, notice, setNotice, load, edit, saveSceneScript, importMedia, captureRegion, saveRecording, readScriptFile, exportMp4, saveClip };
 }

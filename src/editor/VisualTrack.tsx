@@ -11,7 +11,7 @@ type Props = {
   track: number; fresh: boolean; clips: TrackClip[]; selected: string | null; sceneId: string;
   scale: number; viewport: { left: number; right: number }; assets: Map<string, Asset>; mediaDir: string;
   busy: boolean; measured: Record<string, number>;
-  draggingVisual: boolean; onClipDrag: (assetId: string | null) => void;
+  dragAsset?: Asset; draggingVisual: boolean; onClipDrag: (assetId: string | null) => void;
   select: (clip: TrackClip, at: number) => void; remove: (clip: TrackClip) => void;
   save: (clip: TrackClip, x: number, y: number) => void;
   resize: (clip: TrackClip, edge: "start" | "end", delta: number, commit: boolean) => void;
@@ -19,12 +19,13 @@ type Props = {
   drop: (track: number, at: number, item: Asset | TrackClip, target?: string, after?: boolean) => void;
 };
 
-export function VisualTrack({ track, fresh, clips, selected, sceneId, scale, viewport, assets, mediaDir, busy, draggingVisual, onClipDrag, measured, select, remove, save, resize, cancel, drop }: Props) {
+export function VisualTrack({ track, fresh, clips, selected, sceneId, scale, viewport, assets, mediaDir, busy, dragAsset, draggingVisual, onClipDrag, measured, select, remove, save, resize, cancel, drop }: Props) {
   const [hover, setHover] = useState(false);
   function receive(e: DragEvent<HTMLDivElement>) {
     setHover(false);
     if (busy) return;
-    const asset = assets.get(e.dataTransfer.getData(sourceDragType));
+    const assetId = e.dataTransfer.getData(sourceDragType);
+    const asset = dragAsset?.id === assetId ? dragAsset : assets.get(assetId);
     const [origin, id, grip] = e.dataTransfer.getData(clipDrag).split("|");
     const moving = origin === sceneId ? clips.find(c => c.id === id) : undefined;
     if ((!asset && !moving) || asset?.kind === "audio") return;

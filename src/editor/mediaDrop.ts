@@ -2,7 +2,7 @@ import { flatBatch, type MediaBatch } from "./dropTree";
 import { invoke } from "./projectSession";
 
 // Keep native file drops and the editor's internal HTML drag targets on the same DOM event path.
-export async function importDroppedMedia<T>(input: File[] | MediaBatch, sourceJobId?: string, folderId: string | null = null): Promise<T> {
+export async function importDroppedMedia<T>(input: File[] | MediaBatch, sourceJobId?: string, folderId: string | null = null, destination: "project" | "shared" = "project"): Promise<T> {
   const { folders, files } = Array.isArray(input) ? flatBatch(input) : input;
   const id = await invoke<string>("begin_media_drop", {
     folders,
@@ -24,5 +24,6 @@ export async function importDroppedMedia<T>(input: File[] | MediaBatch, sourceJo
     await invoke("end_media_drop", { id, commit: false }).catch(() => {});
     throw error;
   }
+  if (destination === "shared") return invoke<T>("end_shared_media_drop", { id, folderId });
   return invoke<T>("end_media_drop", { id, commit: true, sourceJobId, folderId });
 }

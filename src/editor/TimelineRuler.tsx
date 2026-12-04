@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { timelineTime } from "./project";
 import { sourceTime } from "./videoTrim";
 
@@ -8,9 +9,10 @@ type Props = {
   time: number;
   onSeek: (ms: number) => void;
   label: string;
+  children?: ReactNode;
 };
 
-export function TimelineRuler({ pixelsPerMs, viewport, duration, time, onSeek, label }: Props) {
+export function TimelineRuler({ pixelsPerMs, viewport, duration, time, onSeek, label, children }: Props) {
   // Keep labels legible at every zoom level and only render the visible ticks.
   const minimumStep = Math.max(1, 72 / pixelsPerMs);
   const magnitude = 10 ** Math.floor(Math.log10(minimumStep));
@@ -31,5 +33,6 @@ export function TimelineRuler({ pixelsPerMs, viewport, duration, time, onSeek, l
       style={{ width: duration * pixelsPerMs }} value={Math.round(time)}
       aria-label={label} aria-valuetext={sourceTime(time)}
       onChange={event => onSeek(event.target.valueAsNumber)} />}
+    {children}
   </div>;
 }

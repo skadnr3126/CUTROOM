@@ -2,6 +2,62 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn a_shared_clip_stays_linked_locally_and_travels_in_the_package() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::new(temp.path().join("desktop"));
+    let shared = crate::project::shared_library::media_dir(&store.app_data);
+    fs::create_dir_all(&shared).unwrap();
+    fs::create_dir_all(store.media_dir()).unwrap();
+    let id = Uuid::new_v4();
+    let unused = Uuid::new_v4();
+    let local = Uuid::new_v4();
+    let scene = Uuid::new_v4();
+    let entry = |id| {
+        json!({"id":id, "sharedSourceId":id, "name":"로고.png",
+        "kind":"image", "extension":"png", "hasAudio":false})
+    };
+    let project = json!({"title":"예고편", "mediaTree":true, "assets":[entry(id),entry(unused),
+        {"id":local,"name":"로고.png","kind":"image","extension":"png","hasAudio":false,"projectFile":"media/로고.png"}],
+        "scenes":[{"id":scene,"revision":0,"text":"","caption":"","durationMs":2000,
+            "visual":{"assetId":id,"inMs":0}}]});
+    fs::write(store.directory().join("project.json"), project.to_string()).unwrap();
+    fs::write(shared.join(format!("{id}.png")), b"shared logo").unwrap();
+    fs::write(store.media_dir().join("로고.png"), b"project logo").unwrap();
+
+    let (live, _) = store.sync_media().unwrap();
+    assert!(!live.asset(id).unwrap().missing);
+    assert!(live.asset(unused).unwrap().missing);
+    let zip = temp.path().join("예고편.cutroom.zip");
+    export(&store, &zip, |_| {}).unwrap();
+    assert_eq!(fs::read_dir(store.media_dir()).unwrap().count(), 1);
+    assert_eq!(
+        store.load().unwrap().asset(id).unwrap().shared_source_id,
+        Some(id)
+    );
+
+    let other = temp.path().join("laptop");
+    fs::create_dir(&other).unwrap();
+    let staged = Package::open(&zip)
+        .unwrap()
+        .unpack(&other, false, |_| {})
+        .unwrap();
+    let restored = ProjectStore::at(other, staged.path().into(), Uuid::new_v4());
+    let p = restored.load().unwrap();
+    assert!(p.asset(unused).is_err());
+    assert_eq!(p.scenes[0].settings.visual.unwrap().source.asset_id, id);
+    let logo = p.asset(id).unwrap();
+    assert!(logo.shared_source_id.is_none());
+    assert_eq!(
+        fs::read(logo.path_in(&restored.media_dir())).unwrap(),
+        b"shared logo"
+    );
+    assert_eq!(
+        fs::read(p.asset(local).unwrap().path_in(&restored.media_dir())).unwrap(),
+        b"project logo"
+    );
+}
+
+#[test]
 fn package_round_trip_keeps_media_ids_captions_draft_and_user_files() {
     let tmp = tempfile::tempdir().unwrap();
     let store = ProjectStore::new(tmp.path().join("desktop"));

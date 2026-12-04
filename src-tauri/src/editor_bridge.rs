@@ -13,7 +13,57 @@ use uuid::Uuid;
 #[derive(Deserialize)]
 struct Request {
     token: String,
-    command: control::Command,
+    command: Operation,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Operation {
+    Project(control::Command),
+    Shared(control::shared::Command),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_routes_project_and_shared_commands_without_changing_the_wire_format() {
+        let parse = |command: Value| {
+            serde_json::from_value::<Request>(json!({
+                "token":"test", "command":command
+            }))
+            .map(|request| request.command)
+        };
+        assert!(matches!(
+            parse(json!({"action":"timeline"})),
+            Ok(Operation::Project(control::Command::Timeline))
+        ));
+        assert!(matches!(
+            parse(json!({"action":"list_shared_sources","kind":"image"})),
+            Ok(Operation::Shared(
+                control::shared::Command::ListSharedSources { .. }
+            ))
+        ));
+        assert!(matches!(
+            parse(json!({"action":"set_shared_guidelines","expected":2,"text":"새 방향"})),
+            Ok(Operation::Shared(
+                control::shared::Command::SetSharedGuidelines { .. }
+            ))
+        ));
+        let id = Uuid::new_v4();
+        assert!(matches!(
+            parse(
+                json!({"action":"place_shared_source","projectId":id,"sceneId":id,
+            "sharedSourceId":id,"clipId":id,"expected":0,"atMs":125})
+            ),
+            Ok(Operation::Project(control::Command::PlaceSharedSource(_)))
+        ));
+        assert!(
+            parse(json!({"action":"set_shared_guidelines","text":"missing revision"})).is_err()
+        );
+        assert!(parse(json!({"action":"list_shared_sources","kind":"unknown"})).is_err());
+    }
 }
 
 fn handle(socket: &mut TcpStream, app: &AppHandle, token: &str) -> Result<Value, String> {
@@ -33,12 +83,22 @@ fn handle(socket: &mut TcpStream, app: &AppHandle, token: &str) -> Result<Value,
     if request.token != token {
         return Err("인증에 실패했습니다.".into());
     }
-    let library = app.state::<Library>();
-    let store = match &request.command {
-        control::Command::RegisterOutput { project_id, .. } => library.by_id(*project_id)?,
-        _ => library.current()?,
-    };
-    control::execute(app, &store, request.command)
+    match request.command {
+        Operation::Project(command) => {
+            let library = app.state::<Library>();
+            let store = match &command {
+                control::Command::RegisterOutput { project_id, .. } => {
+                    library.by_id(*project_id)?
+                }
+                _ => library.current()?,
+            };
+            control::execute(app, &store, command)
+        }
+        Operation::Shared(command) => {
+            let data = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+            command.execute(app, &data)
+        }
+    }
 }
 
 pub(crate) fn start(app: AppHandle, data: &Path) -> io::Result<()> {

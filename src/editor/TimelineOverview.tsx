@@ -1,8 +1,8 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useState, type ReactNode, type RefObject } from "react";
 import { SceneTitleInput, type SceneRename } from "./SceneTitleInput";
 import { Filmstrip } from "./Filmstrip";
 import { BgmTrack } from "./BgmTrack";
-import type { BgmClip } from "./project";
+import type { BgmClip, BgmAnchor } from "./project";
 import { TimelineRuler } from "./TimelineRuler";
 import { useReorderDrag } from "./useReorderDrag";
 import { sceneLabel, sourceDragType, sourceUrl, type Asset, type Scene } from "./project";
@@ -12,6 +12,7 @@ import { visualClips, trackNumbers, endOf } from "./visualTracks";
 import { sourceTime, videoRange } from "./videoTrim";
 
 type Props = {
+  rulerMarks: ReactNode;
   bgm: BgmClip[];
   onBgmChange: (clips: BgmClip[]) => void;
   sections: ReturnType<typeof timelineSections>;
@@ -28,7 +29,8 @@ type Props = {
   dragAsset?: Asset;
   select: (id: string, time: number) => void;
   onOpenDetail: (id: string, time: number) => void;
-  add: (sceneId: string, asset: Asset) => void;
+  add: (sceneId: string, asset: Asset, localMs?: number) => void;
+  onSharedBgm: (asset: Asset, start: BgmAnchor) => void;
   onImport: () => void;
   rename: SceneRename;
   onRemove: (scene: Scene) => void;
@@ -36,7 +38,7 @@ type Props = {
   onMenu: (menu: MenuAction) => void;
 };
 
-export function TimelineOverview({ sections, assets, bgm, onBgmChange, mediaDir, selectedId, scrollRef, pixelsPerMs, viewport, onSeek, time, playing, busy, dragAsset, select, onOpenDetail, add, onImport, onRemove, rename, onMenu, onMove }: Props) {
+export function TimelineOverview({ rulerMarks, sections, assets, bgm, onBgmChange, mediaDir, selectedId, scrollRef, pixelsPerMs, viewport, onSeek, time, playing, busy, dragAsset, select, onOpenDetail, add, onSharedBgm, onImport, onRemove, rename, onMenu, onMove }: Props) {
   const [picker, setPicker] = useState<string | null>(null);
   const reorder = useReorderDrag("application/x-cutroom-scene", "overview", sections.map(entry => entry.scene.id), busy, onMove);
   const activePicker = sections.find((entry) => entry.scene.id === picker && picker === selectedId);
@@ -55,7 +57,7 @@ export function TimelineOverview({ sections, assets, bgm, onBgmChange, mediaDir,
     <div className="overview-scroll" ref={scrollRef}>
       {duration === 0 ? <p className="overview-empty">대본에서 구간을 추가하면 여기에 표시됩니다.</p> :
         <div className="overview-strip" style={{ width: duration * pixelsPerMs }}>
-          <TimelineRuler pixelsPerMs={pixelsPerMs} viewport={viewport} duration={duration} time={time} onSeek={onSeek} label="전체 타임라인 재생바" />
+          <TimelineRuler pixelsPerMs={pixelsPerMs} viewport={viewport} duration={duration} time={time} onSeek={onSeek} label="전체 타임라인 재생바">{rulerMarks}</TimelineRuler>
           <div className="overview-sections">
           {sections.map(entry => {
             const id = entry.scene.id;
@@ -86,7 +88,9 @@ export function TimelineOverview({ sections, assets, bgm, onBgmChange, mediaDir,
               onDragOver={(event) => { if (!busy && dragAsset) event.preventDefault(); }}
               onDrop={(event) => {
                 if (busy || !dragAsset || event.dataTransfer.getData(sourceDragType) !== dragAsset.id) return;
-                event.preventDefault(); select(id, entry.start); add(id, dragAsset); setPicker(null);
+                event.preventDefault();
+                const localMs = Math.max(0, Math.min(entry.durationMs, Math.round((event.clientX - event.currentTarget.getBoundingClientRect().left) / pixelsPerMs)));
+                select(id, entry.start); add(id, dragAsset, localMs); setPicker(null);
               }}>
               {editingName ? <SceneTitleInput rename={rename} fallback={`구간 ${entry.index + 1}`} busy={busy} /> :
               <button data-scene-title className="overview-label" aria-pressed={id === selectedId} title={entry.scene.text}
@@ -130,12 +134,12 @@ export function TimelineOverview({ sections, assets, bgm, onBgmChange, mediaDir,
             </div>;
           })}
           </div>
-          <BgmTrack key={mediaDir} mediaDir={mediaDir} sections={sections} clips={bgm} assets={assets} scale={pixelsPerMs} busy={busy} dragAsset={dragAsset} time={time} onChange={onBgmChange}/>
+          <BgmTrack key={mediaDir} mediaDir={mediaDir} sections={sections} clips={bgm} assets={assets} scale={pixelsPerMs} busy={busy} dragAsset={dragAsset} time={time} onChange={onBgmChange} onSharedBgm={onSharedBgm}/>
           <i className="overview-head" aria-hidden="true" style={{ left: Math.max(0, Math.min(duration * pixelsPerMs - 2, head - 1)) }} />
         </div>}
     </div>
     {activePicker && <div className="overview-picker" role="group" aria-label={`${sceneLabel(activePicker.scene, activePicker.index)} 소스 선택`}>
-      {Array.from(assets.values()).filter((asset) => !asset.removedFromBin && asset.kind !== "audio").map((asset) =>
+      {Array.from(assets.values()).filter((asset) => !asset.removedFromBin && !asset.sharedSourceId && asset.kind !== "audio").map((asset) =>
         <button key={asset.id} className="button compact" disabled={busy} onClick={() => { add(activePicker.scene.id, asset); setPicker(null); }}>{asset.name}</button>)}
       <button className="button compact" disabled={busy} onClick={onImport}>파일 가져오기</button>
       <button className="text-button" onClick={() => setPicker(null)}>닫기</button>

@@ -1,16 +1,28 @@
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Command,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 use super::model::{Asset, Kind};
+
+pub(super) fn atomic_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), String> {
+    let parent = path.parent().ok_or("저장 위치를 확인해 주세요.")?;
+    let mut tmp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut tmp, value).map_err(|e| e.to_string())?;
+    tmp.flush()
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    tmp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
 
 pub(super) const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mov", "webm", "m4v", "png", "jpg", "jpeg", "webp", "wav", "mp3", "m4a", "aac", "ogg",
@@ -55,6 +67,25 @@ pub(super) fn copy_asset(path: &Path, media: &Path, probe: Option<&Path>) -> Res
     Ok(asset)
 }
 
+pub(super) fn copy_and_hash(
+    input: &mut impl Read,
+    output: &mut impl Write,
+) -> io::Result<([u8; 32], u64)> {
+    let mut hash = Sha256::new();
+    let mut count = 0;
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        output.write_all(&buffer[..n])?;
+        count += n as u64;
+    }
+    Ok((hash.finalize().into(), count))
+}
+
 pub(super) fn stage_copy(path: &Path, media: &Path, name: &str) -> Result<NamedTempFile, String> {
     let mut staged = NamedTempFile::new_in(media).map_err(|_| "소스 복사를 시작할 수 없습니다.")?;
     let mut input =
@@ -82,6 +113,8 @@ pub(super) fn inspect_asset(
     let (duration_ms, has_audio) = inspect(path, kind, probe)
         .map_err(|_| format!("소스 파일을 읽을 수 없습니다. ({name})"))?;
     Ok(Asset {
+        shared_source_id: None,
+        shared_media_dir: None,
         disk: None,
         missing: false,
         project_file: None,
@@ -120,6 +153,8 @@ pub(super) fn write_title(media: &Path, encoded: &str) -> Result<Asset, String> 
         return Err("타이틀 카드는 PNG 형식이어야 합니다.".to_owned());
     }
     let asset = Asset {
+        shared_source_id: None,
+        shared_media_dir: None,
         disk: None,
         missing: false,
         project_file: None,
@@ -145,7 +180,7 @@ pub(super) fn write_title(media: &Path, encoded: &str) -> Result<Asset, String> 
     Ok(asset)
 }
 
-fn inspect(path: &Path, kind: Kind, probe: Option<&Path>) -> Result<(Option<u64>, bool), ()> {
+pub(super) fn inspect(path: &Path, kind: Kind, probe: Option<&Path>) -> Result<(Option<u64>, bool), ()> {
     let Some(probe) = probe else {
         return Ok((None, kind == Kind::Audio));
     };

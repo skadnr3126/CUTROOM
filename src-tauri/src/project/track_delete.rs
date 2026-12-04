@@ -117,7 +117,7 @@ fn slice_main(
 }
 
 fn delete_main(
-    project: &Project,
+    project: &mut Project,
     settings: &mut SceneSettings,
     scene_id: Uuid,
     cut: &Range<u64>,
@@ -161,8 +161,18 @@ fn delete_main(
         } else {
             slice_main(project, original, &piece.keep)?
         };
-        if piece.second_half {
+        if piece.second_half
+            || (piece.keep.start > 0
+                && project.asset(clip.visual.source.asset_id)?.kind == Kind::Image)
+        {
             clip.id = Uuid::new_v4();
+            project.clip_lineage.insert(
+                clip.id,
+                super::clip_lineage::Parent {
+                    clip_id: original.id,
+                    offset_ms: piece.keep.start,
+                },
+            );
         }
         clip.gap_ms = piece.start - end;
         end = piece.start + clip.duration_ms;
@@ -172,7 +182,7 @@ fn delete_main(
 }
 
 fn delete_overlays(
-    project: &Project,
+    project: &mut Project,
     settings: &mut SceneSettings,
     track: u32,
     cut: &Range<u64>,
@@ -203,8 +213,17 @@ fn delete_overlays(
                     .ok_or("원본 위치를 확인해 주세요.")?;
             }
         }
-        if piece.second_half {
+        if piece.second_half
+            || (piece.keep.start > 0 && project.asset(layer.asset_id)?.kind == Kind::Image)
+        {
             layer.id = Uuid::new_v4();
+            project.clip_lineage.insert(
+                layer.id,
+                super::clip_lineage::Parent {
+                    clip_id: target[piece.index].id,
+                    offset_ms: piece.keep.start,
+                },
+            );
         }
         others.push(layer);
     }

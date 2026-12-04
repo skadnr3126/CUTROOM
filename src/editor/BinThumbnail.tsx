@@ -4,8 +4,8 @@ import { sourceUrl, timelineTime, videoDuration, type Asset } from "./project";
 
 export type BinMode = "grid" | "list";
 
-export const BinThumbnail = memo(function BinThumbnail({ asset, mediaDir, mode }: {
-  asset: Asset; mediaDir: string; mode: BinMode;
+export const BinThumbnail = memo(function BinThumbnail({ asset, mediaDir, mode, catalog = false }: {
+  asset: Asset; mediaDir: string; mode: BinMode; catalog?: boolean;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
@@ -39,7 +39,9 @@ export const BinThumbnail = memo(function BinThumbnail({ asset, mediaDir, mode }
       {Array.from({ length: count }, (_, i) => {
         const at = duration ? Math.floor(duration * (i + .5) / count) : 0;
         return asset.kind === "video"
-          ? <Thumbnail key={at + "-" + i} assetId={asset.id} atMs={at} fallbackUrl={url} />
+          ? catalog
+            ? <span key={at + "-" + i}><video src={url + "#t=" + at / 1000} preload="metadata" muted playsInline /></span>
+            : <Thumbnail key={at + "-" + i} assetId={asset.id} atMs={at} fallbackUrl={url} />
           : <span key={i}><img src={url} alt="" draggable={false} /></span>;
       })}
     </span>}

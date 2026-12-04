@@ -11,6 +11,10 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Listener};
 use uuid::Uuid;
 
+#[cfg(test)]
+mod tests;
+pub(crate) mod shared;
+
 #[derive(Deserialize)]
 #[serde(
     tag = "action",
@@ -20,6 +24,54 @@ use uuid::Uuid;
 )]
 pub(crate) enum Command {
     Timeline,
+    AddScene {
+        project_id: Uuid,
+        text: Option<String>,
+    },
+    ListEditPoints {
+        project_id: Uuid,
+    },
+    ResolveEditPoint {
+        project_id: Uuid,
+        number: u32,
+    },
+    AddEditPoint {
+        project_id: Uuid,
+        scene_id: Uuid,
+        expected: u32,
+        at_ms: u64,
+        clip_id: Option<Uuid>,
+    },
+    RemoveEditPoint {
+        project_id: Uuid,
+        number: u32,
+    },
+    ApplyAtEditPoint {
+        project_id: Uuid,
+        number: u32,
+        expected: u32,
+        edit: super::edit_point_action::Action,
+    },
+    ListBinVideos,
+    ListBinSources,
+    PublishSharedSources {
+        project_id: Uuid,
+        asset_ids: Vec<Uuid>,
+        dest_folder_id: Option<Uuid>,
+    },
+    PublishSharedFolder(shared::PublishFolder),
+    PlaceSharedSource(shared::Placement),
+    RemoveBinSources {
+        project_id: Uuid,
+        asset_ids: Vec<Uuid>,
+    },
+    InsertVideo {
+        project_id: Uuid,
+        scene_id: Uuid,
+        expected: u32,
+        asset_id: Uuid,
+        at_ms: u64,
+    },
     ListBgm,
     SetBgm {
         project_id: Uuid,
@@ -36,6 +88,11 @@ pub(crate) enum Command {
     },
     Scene {
         scene_id: Uuid,
+    },
+    SetSceneScript {
+        scene_id: Uuid,
+        expected: u32,
+        text: String,
     },
     GetClipVolume {
         project_id: Uuid,
@@ -161,6 +218,15 @@ fn check_open_project(store: &ProjectStore, project_id: Uuid) -> Result<(), Stri
     Ok(())
 }
 
+fn add_scene(store: &ProjectStore, project_id: Uuid, text: Option<String>) -> Result<Value, String> {
+    check_open_project(store, project_id)?;
+    let view = store.edit(Edit::AddScene { text })?;
+    let scene = view.project.scenes.last().ok_or("생성한 구간을 찾을 수 없습니다.")?;
+    Ok(json!({
+        "saved": true, "projectId": project_id, "sceneId": scene.id, "revision": scene.revision
+    }))
+}
+
 fn edit_clip(
     app: &AppHandle,
     store: &ProjectStore,
@@ -188,6 +254,79 @@ pub(crate) fn execute(
         let _ = app.emit("cutroom-project-changed", ());
     }
     let (edited, focus) = match command {
+        Command::ListEditPoints { project_id } => {
+            check_open_project(store, project_id)?;
+            return Ok(json!({"projectId":project_id, "editPoints":project.edit_point_views()}));
+        }
+        Command::ResolveEditPoint { project_id, number } => {
+            check_open_project(store, project_id)?;
+            let point = project.resolve_edit_point(number)?;
+            return Ok(json!({"projectId":project_id, "editPoint":point}));
+        }
+        Command::AddEditPoint { project_id, scene_id, expected, at_ms, clip_id } => {
+            check_open_project(store, project_id)?;
+            let view = store.edit(Edit::AddEditPoint { scene_id, expected, at_ms, clip_id })?;
+            let _ = app.emit("cutroom-project-changed", ());
+            let point = view.edit_points.last().ok_or("저장한 편집점을 찾을 수 없습니다.")?;
+            return Ok(json!({"projectId":project_id, "saved":true, "editPoint":point}));
+        }
+        Command::RemoveEditPoint { project_id, number } => {
+            check_open_project(store, project_id)?;
+            (Some(store.edit(Edit::RemoveEditPoint { number })?), None)
+        }
+        Command::ApplyAtEditPoint { project_id, number, expected, edit } => {
+            check_open_project(store, project_id)?;
+            let scene_id = project.resolve_edit_point(number)?.scene_id;
+            let view = store.edit(Edit::ApplyAtEditPoint { number, expected, action: edit })?;
+            let _ = app.emit("cutroom-project-changed", ());
+            let revision = view.project.scenes[view.project.scene_index(scene_id)?].revision;
+            return Ok(json!({"projectId":project_id, "number":number, "sceneId":scene_id,
+                "revision":revision, "saved":true}));
+        }
+        Command::PlaceSharedSource(placement) => {
+            let result = placement.apply(store)?;
+            let _ = app.emit("cutroom-project-changed", ());
+            return Ok(result);
+        }
+        Command::PublishSharedSources { project_id, asset_ids, dest_folder_id } => {
+            check_open_project(store, project_id)?;
+            let result = super::shared_library::publish_into(store, &asset_ids, dest_folder_id)?;
+            let _ = app.emit("cutroom-shared-sources-changed", ());
+            return shared::inventory(result);
+        }
+        Command::PublishSharedFolder(request) => {
+            let result = request.apply(store)?;
+            let _ = app.emit("cutroom-shared-sources-changed", ());
+            return shared::inventory(result);
+        }
+        Command::ListBinSources => {
+            let sources: Vec<_> = project.assets.iter().filter(|asset| !asset.removed_from_bin && asset.shared_source_id.is_none())
+                .map(|asset| json!({
+                    "assetId": asset.id, "name": asset.name, "kind": asset.kind,
+                    "folderId": asset.folder_id, "missing": asset.missing,
+                }))
+                .collect();
+            return Ok(json!({"projectId": store.id, "sources": sources}));
+        }
+        Command::RemoveBinSources { project_id, asset_ids } => {
+            check_open_project(store, project_id)?;
+            (Some(store.edit(Edit::RemoveSources { ids: asset_ids })?), None)
+        }
+        Command::ListBinVideos => {
+            let videos: Vec<_> = project.assets.iter()
+                .filter(|a| a.kind == super::model::Kind::Video && !a.removed_from_bin && !a.missing && a.shared_source_id.is_none())
+                .map(|a| json!({"assetId":a.id,"name":a.name,"folderId":a.folder_id,"durationMs":a.duration_ms}))
+                .collect();
+            return Ok(json!({"projectId":store.id,"videos":videos}));
+        }
+        Command::InsertVideo { project_id, scene_id, expected, asset_id, at_ms } => {
+            let clip_id = Uuid::new_v4();
+            let mut result = edit_clip(app, store, project_id, scene_id, Edit::InsertVideo {
+                scene_id, expected, asset_id, at_ms, clip_id,
+            })?;
+            result["clipId"] = json!(clip_id);
+            return Ok(result);
+        }
         Command::ListBgm => return Ok(bgm::inventory(&project, store.id)),
         Command::SetBgm { project_id, clip, expected } => {
             let view = bgm::save_clip(store, &project, project_id, expected.as_ref(), Some(clip))?;
@@ -202,7 +341,7 @@ pub(crate) fn execute(
             let asset = project.asset(asset_id)?;
             let path = asset.path_in(&store.media_dir());
             return Ok(
-                json!({"projectId":store.id,"assetId":asset.id,"name":asset.name,"kind":asset.kind,
+                json!({"projectId":store.id,"assetId":asset.id,"sharedSourceId":asset.shared_source_id,"name":asset.name,"kind":asset.kind,
                 "durationMs":asset.duration_ms,"hasAudio":asset.has_audio,"available":path.is_file(),"path":path}),
             );
         }
@@ -212,9 +351,20 @@ pub(crate) fn execute(
             json!({"id":s.id,"revision":s.revision,"name":s.settings.name,"durationMs":s.settings.duration_ms})).collect::<Vec<_>>()}),
             );
         }
+        Command::AddScene { project_id, text } => {
+            let result = add_scene(store, project_id, text)?;
+            let _ = app.emit("cutroom-project-changed", ());
+            return Ok(result);
+        }
         Command::Scene { scene_id } => {
             let scene = &project.scenes[project.scene_index(scene_id)?];
             return Ok(json!(scene));
+        }
+        Command::SetSceneScript { scene_id, expected, text } => {
+            let view = store.edit(Edit::SceneTool {
+                scene_id, expected, tool: SceneTool::SetScript { text },
+            })?;
+            (Some(view), None)
         }
         Command::GetClipVolume { project_id, scene_id, target } => {
             check_open_project(store, project_id)?;

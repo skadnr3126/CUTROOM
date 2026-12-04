@@ -1,3 +1,6 @@
+import { SharedSourceList } from "./SharedSourceList";
+import type { SharedLibrary } from "./useSharedLibrary";
+import { PublishFolderPicker } from "./PublishFolderPicker";
 import { dragBinFiles, supportsFileDrag, writeBinDrag } from "./binFileDrag";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { assetLabels, type Asset } from "./project";
@@ -8,18 +11,19 @@ import type { MenuAction } from "./ClipMenu";
 import { BinFolders, DestinationPicker, type FolderControls } from "./BinFolders";
 
 type Props = {
+  library: SharedLibrary;
   folderControls: FolderControls;
-  mediaDir: string; binAssets: Asset[]; source: Asset | null; captureControls: ReactNode;
+  mediaDir: string; binAssets: Asset[]; source: Asset | null; captureActive: boolean; captureControls: ReactNode;
   hasScene: boolean; busy: boolean;
   onImport: () => void; onLink: () => void; onChooseSource: (id: string) => void;
   onMenu: (menu: MenuAction) => void; onStartDrag: (id: string) => void; onEndDrag: () => void;
   onRenameSource: (id: string, name: string) => Promise<boolean>;
   onRelinkSource: (id: string) => void;
-  onRemoveSource: (id: string) => void;
+  onRemoveSources: (ids: string[]) => Promise<boolean>;
 };
 
-export function SourceBin({ folderControls, mediaDir, binAssets, source, captureControls,
-  hasScene, busy, onImport, onLink, onMenu, onStartDrag, onEndDrag, onChooseSource, onRenameSource, onRelinkSource, onRemoveSource }: Props) {
+export function SourceBin({ library, folderControls, mediaDir, binAssets, source, captureActive, captureControls,
+  hasScene, busy, onImport, onLink, onMenu, onStartDrag, onEndDrag, onChooseSource, onRenameSource, onRelinkSource, onRemoveSources }: Props) {
   const { folders, active, edit } = folderControls;
   const visible = useMemo(() => binAssets.filter(asset => (asset.folderId ?? null) === active), [active, binAssets]);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
@@ -35,7 +39,7 @@ export function SourceBin({ folderControls, mediaDir, binAssets, source, capture
     setBatch(null);
     setMoveIds(null);
     setRenaming(null);
-  }, [active]);
+  }, [active, library.scope]);
   function selectFiles(ids: string[]) {
     setSelectedFolder(null);
     setMoveIds(null);
@@ -64,6 +68,14 @@ export function SourceBin({ folderControls, mediaDir, binAssets, source, capture
     setMoveIds(null);
     setBatch(null);
   }
+  async function remove(ids: string[]) {
+    if (busy || !ids.length || !await onRemoveSources(ids)) return;
+    const deleted = new Set(ids);
+    setBatch(current => current?.filter(id => !deleted.has(id)) ?? null);
+    setMoveIds(current => current?.some(id => deleted.has(id)) ? null : current);
+    setRenaming(current => current && deleted.has(current.id) ? null : current);
+    if (anchor.current && deleted.has(anchor.current)) anchor.current = null;
+  }
   const [renaming, setRenaming] = useState<Asset | null>(null);
   const [mode, setMode] = useState<BinMode>(() => {
     try { return localStorage.getItem("cutroom.bin-view.v1") === "list" ? "list" : "grid"; } catch { return "grid"; }
@@ -72,9 +84,10 @@ export function SourceBin({ folderControls, mediaDir, binAssets, source, capture
     setMode(next);
     try { localStorage.setItem("cutroom.bin-view.v1", next); } catch { /* Keep the current view. */ }
   }
+  const shared = library.scope === "shared";
   return <section className="panel sources" id="source-pane" aria-labelledby="sources-title">
     <header className="panel-header"><h2 id="sources-title">소스 보관함</h2>
-      <button className="button compact" disabled={busy} onClick={onImport}>＋ 가져오기</button>
+      <button className="button compact" disabled={busy} onClick={shared ? () => void library.importFiles() : onImport}>＋ 가져오기</button>
       <div className="segmented bin-modes" role="group" aria-label="소스 보관함 보기">
         {(["grid", "list"] as const).map(value => <button key={value} type="button"
           aria-label={value === "grid" ? "격자 보기" : "목록 보기"} title={value === "grid" ? "격자 보기" : "목록 보기"}
@@ -84,12 +97,22 @@ export function SourceBin({ folderControls, mediaDir, binAssets, source, capture
         </button>)}
       </div>
     </header>
-    {captureControls}
+    <nav className="library-switch" aria-label="소스 보관함 선택">
+      <div className="segmented">
+        <button aria-pressed={!shared} onClick={() => library.setScope("project")}>프로젝트 보관함</button>
+        <button aria-pressed={shared} onClick={() => library.setScope("shared")}>공용 보관함</button>
+      </div>
+    </nav>
+    <div hidden={shared && !captureActive}>{captureControls}</div>
+    {shared ? <SharedSourceList library={library} selected={source} mode={mode} busy={busy} hasScene={hasScene}
+      choose={onChooseSource} startDrag={onStartDrag} endDrag={onEndDrag} place={onLink} onMenu={onMenu}/> : <>
     {dragError && <div role="alert" className="folder-form">{dragError}
       <button className="text-button" onClick={() => setDragError("")}>닫기</button></div>}
-    {moveIds && <DestinationPicker folders={folders} busy={busy} onMove={id => void move(moveIds,id)} close={() => setMoveIds(null)}/>}
+    {moveIds && <DestinationPicker folders={folders} busy={busy} onChoose={id => void move(moveIds,id)} close={() => setMoveIds(null)}/>}
     <BinFolders key={active ?? "root"} controls={folderControls} mode={mode} busy={busy} onMenu={onMenu} move={move}
-      selectedSources={selected} selectSources={selectFiles} finishSelection={ids => {
+      selectedSources={selected} removeSources={ids => void remove(ids)}
+      publishPicker={(folder, close) => <PublishFolderPicker key={folder.id} folder={folder} library={library} busy={busy} close={close}/>}
+      selectSources={selectFiles} finishSelection={ids => {
         selectFiles(ids);
         anchor.current = ids[0] ?? null;
         if (ids.length === 1) onChooseSource(ids[0]);
@@ -108,11 +131,17 @@ export function SourceBin({ folderControls, mediaDir, binAssets, source, capture
           aria-keyshortcuts="Delete F2"
           onKeyDown={(event) => {
             if (event.key === "F2" && !busy) { event.preventDefault(); setRenaming(asset); }
-            if (event.key === "Delete" && !event.repeat && !busy) { event.preventDefault(); onRemoveSource(asset.id); }
           }}
           onContextMenu={(event) => {
             event.preventDefault();
-            if (!busy) onMenu({ x: event.clientX, y: event.clientY, items: [{ label: "폴더로 이동", run: () => setMoveIds(selection.has(asset.id) ? selected : [asset.id]) }, { label: "이름 바꾸기", run: () => setRenaming(asset) }, { label: "소스 카드 삭제", run: () => onRemoveSource(asset.id) }] });
+            if (busy) return;
+            const ids = selection.has(asset.id) ? selected : [asset.id];
+            onMenu({ x: event.clientX, y: event.clientY, items: [
+              { label: "폴더로 이동", run: () => setMoveIds(ids) },
+              { label: "공용 보관함에 추가", run: () => void library.publish(ids) },
+              { label: "이름 바꾸기", run: () => setRenaming(asset) },
+              { label: ids.length > 1 ? ids.length + "개 선택 삭제" : "소스 카드 삭제", run: () => void remove(ids) },
+            ] });
           }}
           onDragStart={(event) => {
             const ids = selection.has(asset.id) ? selected : [asset.id];
@@ -141,8 +170,10 @@ export function SourceBin({ folderControls, mediaDir, binAssets, source, capture
       {selected.length === 1 && source?.id === selected[0] && <>
         {source.missing && <button className="button primary" disabled={busy} onClick={() => onRelinkSource(source.id)}>파일 다시 연결</button>}
         <button className="button wide" disabled={!hasScene || busy || source.missing} onClick={onLink}>{hasScene ? "선택한 구간에 넣기" : "대본 구간을 먼저 선택하세요"}</button>
-        <button className="button compact" disabled={busy} onClick={() => onRemoveSource(source.id)}>카드 삭제</button>
       </>}
+      <button className="button compact" disabled={busy} onClick={() => void remove(selected)}>
+        {selected.length > 1 ? selected.length + "개 선택 삭제" : "카드 삭제"}</button>
     </footer>}
+    </>}
   </section>;
 }

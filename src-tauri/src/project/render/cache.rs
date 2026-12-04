@@ -5,7 +5,7 @@ mod fingerprint;
 mod tests;
 
 use super::{Project, SceneSettings, SceneStyle};
-use content::copy_and_hash;
+use super::super::files::copy_and_hash;
 use fingerprint::{Dependencies, Inputs};
 use std::{
     collections::HashMap,

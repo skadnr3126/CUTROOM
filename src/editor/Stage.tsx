@@ -3,6 +3,8 @@ import { openSession, type EditorSeek } from "./projectSession";
 import { useCutroomEvent } from "./useCutroomEvent";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { sceneLabel, mediaTrack, type ClipEdit, type SceneSettings, type SceneTool, sourceDragType, sourceUrl, timelineTime, videoDuration, type Asset, type MediaTrack, type Project, type Scene } from "./project";
+import { EditPointControls, EditPointFlags, positionEditPoints } from "./EditPoints";
+import type { EditPoint, EditPointEdit } from "./project";
 import { CaptionTrack } from "./CaptionTrack";
 import { AssCaptionTrack } from "./AssCaptionTrack";
 import { sceneCaptions, captionAt, type CaptionDraft } from "./captionCues";
@@ -21,6 +23,7 @@ import { ClipVolumeControl, useClipVolume } from "./ClipVolumeControl";
 import { visualClips, trackSettings, trackNumbers, canSplit, resizeClip, removeClip, placeClip, endOf, fullFrame, frameStyle, type TrackClip } from "./visualTracks";
 import { timelineSections, type TimelinePiece } from "./timeline";
 import type { FolderControls } from "./BinFolders";
+import type { SharedLibrary } from "./useSharedLibrary";
 import { SourceBin } from "./SourceBin";
 import { StageLayout } from "./EditorLayout";
 import type { SceneRename } from "./SceneTitleInput";
@@ -41,6 +44,10 @@ const previewPrerollMs = 2000;
 const previewRates = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3];
 
 type Props = {
+  sharedLibrary: SharedLibrary;
+  onPlaceShared: (scene: Scene, asset: Asset, atMs: number, track?: number, audioTarget?: "scene" | "bgm") => Promise<boolean>;
+  editPoints: EditPoint[];
+  onEditPoint: (action: EditPointEdit) => void;
   onBgmChange: (clips: BgmClip[]) => void;
   initialSeek?: EditorSeek;
   folderControls: FolderControls;
@@ -48,6 +55,7 @@ type Props = {
   onSceneTool: (scene: Scene, tool: SceneTool) => Promise<number|null>;
   onVisualChange: (scene: Scene, settings: SceneSettings) => Promise<void>;
   onClipEdit: (scene: Scene, operation: ClipEdit) => Promise<boolean>;
+  captureActive: boolean;
   captureControls: import("react").ReactNode;
   project: Project;
   mediaDir: string;
@@ -64,14 +72,14 @@ type Props = {
   onSaveClip: (id: string, revision: number, clipId: string) => void;
   onRenameSource: (id: string, name: string) => Promise<boolean>;
   onRelinkSource: (id:string) => void;
-  onRemoveSource: (id: string) => void;
+  onRemoveSources: (ids: string[]) => Promise<boolean>;
   onRemoveScene: (target: Scene) => void;
   sceneRename: SceneRename;
   onMoveScene: (id: string, targetId: string, after: boolean) => void;
   busy: boolean;
 };
 
-export function Stage({ initialSeek, folderControls, recordingTrack, onSceneTool, onVisualChange, onClipEdit, captureControls, project, onBgmChange, mediaDir, scene, selectionVersion, source, mode, onMode, onChooseScene, onChooseSource, onImport, onLink, onChangePlacement, onSaveClip, onRenameSource, onRelinkSource, onRemoveSource, onRemoveScene, onMoveScene, sceneRename, busy }: Props) {
+export function Stage({ sharedLibrary, onPlaceShared, editPoints, onEditPoint, initialSeek, folderControls, recordingTrack, onSceneTool, onVisualChange, onClipEdit, captureActive, captureControls, project, onBgmChange, mediaDir, scene, selectionVersion, source, mode, onMode, onChooseScene, onChooseSource, onImport, onLink, onChangePlacement, onSaveClip, onRenameSource, onRelinkSource, onRemoveSources, onRemoveScene, onMoveScene, sceneRename, busy }: Props) {
   const [watchRecording, setWatchRecording] = useState(true);
   const sourceMedia = useRef<HTMLMediaElement | null>(null);
   useEffect(() => { setWatchRecording(true); }, [recordingTrack]);
@@ -105,6 +113,13 @@ export function Stage({ initialSeek, folderControls, recordingTrack, onSceneTool
     let clip: TrackClip;
     if ("kind" in item) {
       if (item.kind === "audio") return;
+      if (item.sharedSourceId) {
+        const neighbor = target && items.find(c => c.id === target);
+        const start = neighbor ? (after ? endOf(neighbor) : neighbor.startMs) : Math.round(at);
+        finishDrag();
+        if (await onPlaceShared(scene, item, start, track)) selectSceneAt(scene.id, selectedStart + start);
+        return;
+      }
       const sourceMs = item.kind === "video" ? await videoDuration(mediaDir,item) : 3000;
       if (item.kind === "video" && sourceMs != null && item.durationMs == null) setMeasured(old => ({...old,[item.id]:sourceMs}));
       const durationMs = Math.min(sourceMs ?? (item.kind === "video" ? scene.durationMs : 3000),86_400_000);
@@ -147,7 +162,7 @@ export function Stage({ initialSeek, folderControls, recordingTrack, onSceneTool
   const savedVolume = (volumeId === null ? working?.audio?.volume : volumeClip?.volume) ?? 100;
   const volume = useClipVolume(scope === "detail" ? scene : null, volumeId, savedVolume,
     (owner, target, value) => onSceneTool(owner, { type: "setClipVolume", target, volume: value }));
-  const binAssets = useMemo(() => project.assets.filter((asset) => !asset.removedFromBin), [project.assets]);
+  const binAssets = useMemo(() => project.assets.filter((asset) => !asset.removedFromBin && !asset.sharedSourceId), [project.assets]);
   const [menu, setMenu] = useState<MenuAction | null>(null);
   const labelWidth = scope === "detail" ? 63 : 0;
   const scopeDuration = playbackEnd - playbackStart;
@@ -156,7 +171,7 @@ export function Stage({ initialSeek, folderControls, recordingTrack, onSceneTool
   const leadingWidth = (timelineStart - playbackStart) * pixelsPerMs;
   const followingLeft = (timelineEnd - playbackStart) * pixelsPerMs;
   const editViewport = { left: viewport.left - leadingWidth, right: viewport.right - leadingWidth };
-  const dragAsset = dragId ? byId.get(dragId) : undefined;
+  const dragAsset = dragId ? byId.get(dragId) ?? sharedLibrary.sources.find(asset => asset.id === dragId) : undefined;
   const draggingVisual = !busy && !!dragAsset && dragAsset.kind !== "audio";
   const [measured, setMeasured] = useState<Record<string, number>>({});
 
@@ -319,6 +334,34 @@ export function Stage({ initialSeek, folderControls, recordingTrack, onSceneTool
   const addTarget = addingCaption && sections.find(s => s.scene.id === addingCaption.scene.id);
   const captionTarget = captionDraft && sections.find(s => s.scene.id === captionDraft.sceneId);
   const playheadSection = current && sections[current.index];
+  const positionedPoints = useMemo(() => positionEditPoints(editPoints, sections, byId), [editPoints, sections, byId]);
+  function jumpToEditPoint(point: EditPoint) {
+    if (point.atMs === null || point.problem) return;
+    const target = sections.find(s => s.scene.id === point.sceneId);
+    if (!target) return;
+    const position = target.start + point.atMs;
+    setClipId(point.clipId);
+    setDraft(null);
+    selectSceneAt(target.scene.id, position);
+    if (scope === "all" || target.scene.id === scene?.id) revealTime(position);
+  }
+  const canAddPoint = !busy && !draft && mode === "timeline" && !liveTrack && !!playheadSection && time < playheadSection.end;
+  function addEditPoint() {
+    if (!canAddPoint || !playheadSection) return;
+    setPlaying(false);
+    const atMs = Math.floor(time - playheadSection.start);
+    // In detail view a selected layer takes priority only while the playhead is on it.
+    let clipId: string | undefined;
+    if (scope === "detail" && playheadSection.scene.id === scene?.id && selected &&
+        atMs >= selected.startMs && atMs < endOf(selected)) {
+      const range = videoRange(selected, selected.durationMs);
+      const elapsed = atMs - selected.startMs - range.offsetMs;
+      if (elapsed >= 0 && elapsed < range.outMs - range.inMs) clipId = selected.id;
+    }
+    onEditPoint({ type: "addEditPoint", sceneId: playheadSection.scene.id, expected: playheadSection.scene.revision, atMs, clipId });
+  }
+  const rulerMarks = <EditPointFlags points={positionedPoints} start={playbackStart} end={playbackEnd}
+    pixelsPerMs={pixelsPerMs} viewport={viewport} jump={jumpToEditPoint} />;
   const previewingNeighbor = transitionMode && playheadSection?.scene.id !== section?.scene.id;
   useCutroomEvent<string>("cutroom-selection-request", async nonce => {
     const binding = await openSession();
@@ -326,7 +369,8 @@ export function Stage({ initialSeek, folderControls, recordingTrack, onSceneTool
     const track = piece && picked ? {sceneId:piece.owner.id, kind:picked.track,
       assetId:picked.track === "audio" ? piece.scene.audio?.assetId ?? (!piece.scene.visual?.muted && byId.get(piece.scene.visual?.assetId ?? "")?.hasAudio ? piece.scene.visual?.assetId : null) : null} : null;
     await emit("cutroom-selection-" + nonce, {
-      session:binding.session, projectId:binding.id, sceneId:scene?.id ?? null, sourceId:source?.id ?? null,
+      session:binding.session, projectId:binding.id, sceneId:scene?.id ?? null,
+      sourceId:source && byId.has(source.id) ? source.id : null, sharedSourceId:source?.sharedSourceId ?? null,
       clip:selected ? {id:selected.id,assetId:selected.assetId,track:selected.track, startMs:selected.startMs,durationMs:selected.durationMs} : null,
       selectedTrack:track, volumeTarget:volume.target, previewMode:liveTrack ? "recording" : mode, timelinePlaying:playing,
       playhead:{timelineMs:Math.round(time),sceneId:playheadSection?.scene.id ?? null,
@@ -530,11 +574,15 @@ export function Stage({ initialSeek, folderControls, recordingTrack, onSceneTool
   return (
     <>
       <StageLayout>
-        <SourceBin folderControls={folderControls} binAssets={binAssets} mediaDir={mediaDir} source={source} captureControls={captureControls}
-          hasScene={!!scene} busy={busy} onImport={onImport} onLink={onLink}
+        <SourceBin library={sharedLibrary} folderControls={folderControls} binAssets={binAssets} mediaDir={mediaDir} source={source} captureActive={captureActive} captureControls={captureControls}
+          hasScene={!!scene} busy={busy} onImport={onImport} onLink={() => {
+            if (!source?.sharedSourceId || !scene) { onLink(); return; }
+            if (source.kind === "audio") void onPlaceShared(scene, source, 0, undefined, "scene");
+            else void onPlaceShared(scene, source, Math.min(scene.durationMs, Math.max(0, time - selectedStart)));
+          }}
           onChooseSource={id => { setPlaying(false); onChooseSource(id); }}
           onMenu={setMenu} onStartDrag={setDragId} onEndDrag={finishDrag}
-          onRenameSource={onRenameSource} onRelinkSource={onRelinkSource} onRemoveSource={onRemoveSource} />
+          onRenameSource={onRenameSource} onRelinkSource={onRelinkSource} onRemoveSources={onRemoveSources} />
         <section className="panel monitor" id="preview-pane" aria-labelledby="monitor-title">
           <header className="panel-header">
             <h2 id="monitor-title">미리보기</h2>
@@ -644,6 +692,8 @@ export function Stage({ initialSeek, folderControls, recordingTrack, onSceneTool
             <button aria-pressed={scope === "all"} onClick={() => switchScope("all")}>전체 보기</button>
             <button aria-pressed={scope === "detail"} disabled={!section} onClick={() => switchScope("detail")}>상세 보기</button>
           </div>
+          <EditPointControls points={positionedPoints} busy={busy} canAdd={canAddPoint} add={addEditPoint}
+            jump={jumpToEditPoint} remove={number => onEditPoint({ type: "removeEditPoint", number })}/>
           {scope === "detail" && (previous || following) && <button className="button compact transition-toggle"
             aria-pressed={showTransitions} onClick={toggleTransitions}>이음새 미리보기</button>}
           <button className="button compact" disabled={previewingNeighbor || !playheadSection || time >= playheadSection.end || busy}
@@ -736,26 +786,37 @@ export function Stage({ initialSeek, folderControls, recordingTrack, onSceneTool
           {following && <button className="button compact" title={sceneLabel(following.scene, following.index)} onClick={() => playBoundary("end")}>▶ 뒤 이음새</button>}
           {playheadSection && <span className="panel-meta">미리보기 중 · {sceneLabel(playheadSection.scene, playheadSection.index)}</span>}
         </div>}
-        {scope === "all" ? <TimelineOverview sections={sections} assets={byId} mediaDir={mediaDir} selectedId={scene?.id}
+        {scope === "all" ? <TimelineOverview rulerMarks={rulerMarks} sections={sections} assets={byId} mediaDir={mediaDir} selectedId={scene?.id}
           bgm={project.bgm ?? []} onBgmChange={clips => {setWatchRecording(false); onMode("timeline"); onBgmChange(clips);}}
           pixelsPerMs={pixelsPerMs} viewport={viewport} scrollRef={scrollRef} onSeek={scrubSection}
           time={time} playing={playing} busy={busy} dragAsset={dragAsset} select={selectSceneAt} onImport={onImport}
           onOpenDetail={(id, at) => { selectSceneAt(id, at); setScope("detail"); }}
           onRemove={onRemoveScene} rename={sceneRename} onMenu={setMenu} onMove={onMoveScene}
-          add={(id, asset) => { onChangePlacement(id, mediaTrack(asset), asset.id); finishDrag(); }} /> :
+          add={(id, asset, localMs) => {
+            const owner = sections.find(s => s.scene.id === id)?.scene;
+            if (owner && asset.sharedSourceId) {
+              if (asset.kind === "audio") void onPlaceShared(owner, asset, 0, undefined, "scene");
+              else void onPlaceShared(owner, asset, localMs ?? owner.durationMs);
+            } else onChangePlacement(id, mediaTrack(asset), asset.id);
+            finishDrag();
+          }} onSharedBgm={(asset, anchor) => {
+            const owner = sections.find(s => s.scene.id === anchor.sceneId)?.scene;
+            if (owner) void onPlaceShared(owner, asset, anchor.offsetMs ?? owner.durationMs, undefined, "bgm");
+            finishDrag();
+          }} /> :
         <div className="timeline-scroll" ref={scrollRef}>
           <div className="timeline-grid" data-dragging-visual={draggingVisual} style={{ minWidth: labelWidth + trackWidth }}>
             <div className="track-labels"><span className="ruler-label">시간</span>{section && [newTrack,...lanes].map((n,i)=><span className="visual-track-label" data-new-track={n === newTrack} key={n} aria-label={i ? "트랙 "+(n+1) : "새 트랙"}><b>{i ? "▤" : "＋"}</b>{i ? "V"+(n+1) : "트랙"}</span>)}<span className="captions-track-label"><b>CC</b>자막</span>{tracks.map((track) => <span className={track.className+"-track-label"} key={track.label}><b>{track.glyph}</b>{track.label}</span>)}</div>
             <div className="track-content">
               <TimelineRuler pixelsPerMs={pixelsPerMs} viewport={viewport} duration={scopeDuration} time={time - playbackStart}
-                onSeek={ms => scrubTo(playbackStart + ms)} label="상세 타임라인 재생바" />
+                onSeek={ms => scrubTo(playbackStart + ms)} label="상세 타임라인 재생바">{rulerMarks}</TimelineRuler>
               <div className="detail-track-bands">
               {transitionMode && previous && <NeighborPreviewTrack side="앞" section={previous} start={playbackStart} end={selectedStart}
                 time={time} scale={pixelsPerMs} assets={byId} mediaDir={mediaDir} viewport={viewport} seek={scrubTo} />}
               <div className="detail-edit-tracks" style={transitionMode && (previous || following) ? { flex: "none", width: (timelineEnd - timelineStart) * pixelsPerMs } : undefined}>
               {section && [newTrack,...lanes].map(n => <VisualTrack key={n} track={n} fresh={n === newTrack} clips={items}
                 selected={clipId} sceneId={section.scene.id} assets={byId} mediaDir={mediaDir} scale={pixelsPerMs} viewport={editViewport}
-                busy={busy} draggingVisual={draggingVisual} onClipDrag={setDragId} measured={measured} select={selectItem} remove={c => changeItems(removeClip(items,c))}
+                busy={busy} dragAsset={dragAsset} draggingVisual={draggingVisual} onClipDrag={setDragId} measured={measured} select={selectItem} remove={c => changeItems(removeClip(items,c))}
                 cancel={() => setDraft(null)} drop={dropItem}
                 save={(c,x,y) => setMenu({x,y,items:[
                   ...(byId.get(c.assetId)?.kind === "video" ? [{label:"클립을 소스 보관함에 추가",run:()=>onSaveClip(section.scene.id,section.scene.revision,c.id)}] : []),
@@ -784,7 +845,10 @@ export function Stage({ initialSeek, folderControls, recordingTrack, onSceneTool
               {tracks.map(track => <div className={"track-row "+track.className} key={track.className}
                 onDragOver={e => { if (!busy && track.className === "audio" && dragAsset?.kind === "audio") e.preventDefault(); }}
                 onDrop={e => { if (!busy && scene && track.className === "audio" && dragAsset?.kind === "audio" && e.dataTransfer.getData(sourceDragType) === dragAsset.id) {
-                  e.preventDefault(); onChangePlacement(scene.id,"audio",dragAsset.id); finishDrag();
+                  e.preventDefault();
+                  if (dragAsset.sharedSourceId) void onPlaceShared(scene, dragAsset, 0, undefined, "scene");
+                  else onChangePlacement(scene.id,"audio",dragAsset.id);
+                  finishDrag();
                 } }}>
                 {detail.map(({scene:piece,start,durationMs},i) => {
                   const whole = !!section?.scene.audio;

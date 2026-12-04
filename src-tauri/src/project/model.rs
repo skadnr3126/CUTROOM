@@ -7,6 +7,12 @@ pub(super) const MIN_DURATION_MS: u64 = 100;
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Project {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(super) clip_lineage: std::collections::BTreeMap<Uuid, super::clip_lineage::Parent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) edit_points: Vec<super::edit_points::EditPoint>,
+    #[serde(default, skip_serializing_if = "is_zero_number")]
+    pub(super) last_edit_point_number: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bgm: Vec<super::bgm::Clip>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -33,6 +39,9 @@ pub(crate) struct Project {
 impl Default for Project {
     fn default() -> Self {
         Self {
+            clip_lineage: Default::default(),
+            edit_points: Vec::new(),
+            last_edit_point_number: 0,
             bgm: Vec::new(),
             media_tree: false,
             media_transaction: None,
@@ -109,6 +118,10 @@ pub(crate) struct Overlay {
     pub size: u8,
     pub x: u8,
     pub y: u8,
+}
+
+fn is_zero_number(value: &u32) -> bool {
+    *value == 0
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -254,6 +267,11 @@ impl VisualPlacement {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Asset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_source_id: Option<Uuid>,
+    // Derived from the current installation on load; never trust a path in project.json.
+    #[serde(skip)]
+    pub(super) shared_media_dir: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk: Option<super::media_tree::DiskStamp>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub missing: bool,
@@ -311,6 +329,16 @@ impl Asset {
         self.expected_path(media)
     }
     pub fn expected_path(&self, media: &std::path::Path) -> std::path::PathBuf {
+        if let Some(id) = self.shared_source_id {
+            if let Some(dir) = &self.shared_media_dir {
+                return dir.join(format!("{}.{}", id, self.extension));
+            }
+            return media
+                .parent()
+                .unwrap_or(media)
+                .join(".cutroom-offline")
+                .join(self.id.to_string());
+        }
         match &self.project_file {
             Some(relative) => media.parent().unwrap_or(media).join(relative),
             None => media.join(format!("{}.{}", self.id, self.extension)),
@@ -352,6 +380,27 @@ impl Project {
             .iter()
             .find(|asset| asset.id == id)
             .ok_or_else(|| "프로젝트에서 연결할 소스를 찾을 수 없습니다.".to_owned())
+    }
+
+    pub(super) fn remove_sources(
+        &mut self,
+        ids: impl IntoIterator<Item = Uuid>,
+    ) -> Result<(), String> {
+        let ids: std::collections::HashSet<_> = ids.into_iter().collect();
+        if ids.is_empty() {
+            return Err("삭제할 소스 카드를 선택해 주세요.".into());
+        }
+        let found = self.assets.iter().filter(|asset| ids.contains(&asset.id)).count();
+        if found != ids.len() {
+            return Err("삭제할 소스 카드를 찾을 수 없습니다.".into());
+        }
+        for asset in &mut self.assets {
+            if ids.contains(&asset.id) {
+                asset.removed_from_bin = true;
+            }
+        }
+        self.detach_style_references(&ids);
+        Ok(())
     }
 
     pub fn edit_scene(

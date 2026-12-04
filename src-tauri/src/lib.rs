@@ -18,6 +18,9 @@ pub fn run() {
                 std::fs::create_dir_all(active.media_dir())?;
             }
             project::library::grant_media(app.handle(), &active.media_dir())?;
+            let shared_media = project::shared_library::media_dir(&data);
+            std::fs::create_dir_all(&shared_media)?;
+            app.asset_protocol_scope().allow_directory(&shared_media, false)?;
             app.manage(project::media_drop::DropInbox::default());
             app.manage(project::capture::recording::RecordingInbox::default());
             app.manage(library);
@@ -39,8 +42,15 @@ pub fn run() {
             project::project_sync_media,
             project::project_relink_media,
             project::project_edit,
+            project::shared_guidelines::shared_guidelines_get,
+            project::shared_guidelines::shared_guidelines_save,
             project::read_script_file,
             project::project_import_media,
+            project::shared_library::shared_library_list,
+            project::shared_library::shared_library_organize,
+            project::shared_library::shared_library_import,
+            project::shared_library::shared_library_publish,
+            project::shared_library::shared_library_publish_folder,
             #[cfg(windows)]
             project::file_drag::drag_bin_files,
             project::capture::region::capture_region,
@@ -51,6 +61,7 @@ pub fn run() {
             project::media_drop::begin_media_drop,
             project::media_drop::append_media_drop,
             project::media_drop::end_media_drop,
+            project::media_drop::end_shared_media_drop,
             project::project_caption_font,
             project::ass_preview::ass_preview_sheet,
             project::ass::ass_ranges,

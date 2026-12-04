@@ -1,0 +1,19 @@
+.edit-point-tools { display: inline-flex; align-items: center; gap: 4px; }
+.timeline-scale .edit-point-flag {
+  position: absolute; z-index: 1; top: 0; padding: 0 3px; min-width: 14px; height: 14px;
+  border: 0; border-left: 2px solid #f6c569; border-radius: 0 3px 3px 0;
+  background: #614d28; color: #ffdf9f; font: 600 10px/14px Consolas, monospace; cursor: pointer;
+}
+.edit-point-flag:focus-visible { outline-offset: -2px; }
+.edit-point-dialog { width: min(360px, 92vw); max-height: 70vh; border: 1px solid var(--line); border-radius: 8px; padding: 14px; background: var(--panel); color: inherit; }
+.edit-point-dialog::backdrop { background: #12171366; }
+.edit-point-dialog header, .edit-point-dialog li { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.edit-point-dialog header { margin-bottom: 8px; }
+.edit-point-dialog h2 { margin: 0; font-size: 16px; }
+.edit-point-dialog ul { margin: 0; padding: 0; list-style: none; }
+.edit-point-dialog li { padding-block: 4px; border-top: 1px solid var(--line); }
+.edit-point-link { flex: 1; min-width: 0; display: grid; gap: 4px; text-align: left; border: 0; color: inherit; background: transparent; padding: 5px; }
+.edit-point-link:not(:disabled):hover { background: #384136; }
+.edit-point-link small { color: var(--muted); }
+.edit-point-link .edit-point-error { color: #ffca93; }
+.edit-point-link:disabled { opacity: 1; }

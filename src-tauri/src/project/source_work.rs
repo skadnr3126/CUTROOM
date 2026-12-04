@@ -153,6 +153,9 @@ impl SourceRecipe {
             );
         }
         Ok(Project {
+            clip_lineage: Default::default(),
+            edit_points: Vec::new(),
+            last_edit_point_number: 0,
             bgm: Vec::new(),
             media_tree: project.media_tree,
             media_transaction: None,

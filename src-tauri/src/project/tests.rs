@@ -554,6 +554,8 @@ fn timeline_undo_restores_committed_edits_in_reverse_order() {
     let baseline = store
         .mutate(|p, _, _| {
             p.assets.push(Asset {
+                shared_source_id: None,
+                shared_media_dir: None,
                 disk: None,
                 missing: false,
                 project_file: None,
@@ -1620,4 +1622,43 @@ fn chat_timeline_commits_once_and_undo_restores_the_entire_request() {
         assert_eq!(scene.id, old.id);
         assert!(scene.settings == old.settings);
     }
+}
+
+#[test]
+fn insert_bin_video_uses_scene_time_preserves_gaps_and_undoes_the_split() {
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let dir = tempdir().unwrap();
+    let store = ProjectStore::new(dir.path().into());
+    let video = Uuid::new_v4();
+    let project = store.mutate(|p, media, _| {
+        let asset: super::model::Asset = serde_json::from_value(json!({
+            "id":video, "name":"demo", "kind":"video","extension":"mp4",
+            "durationMs":1000,"hasAudio":true
+        })).unwrap();
+        fs::create_dir_all(media).unwrap();
+        fs::write(asset.path_in(media), b"fixture").unwrap();
+        p.assets.push(asset);
+        p.add_scene("test".into());
+        Ok(())
+    }).unwrap().project;
+    let scene_id = project.scenes[0].id;
+    let insert = |expected, at_ms| store.edit(Edit::InsertVideo {
+        expected, at_ms, scene_id, asset_id: video, clip_id: Uuid::new_v4(),
+    });
+    insert(0, 1000).unwrap();
+    insert(1, 3500).unwrap();
+    let before = store.load().unwrap().scenes[0].settings.clone();
+    let inserted = insert(2, 1400).unwrap();
+    let settings = &inserted.project.scenes[0].settings;
+    assert_eq!(settings.duration_ms, 4500);
+    let slots: Vec<_> = settings.clips.iter()
+        .map(|c| (c.gap_ms, c.duration_ms, c.visual.source.in_ms)).collect();
+    assert_eq!(slots, [(1000,400,0),(0,1000,0),(0,600,400),(500,1000,0)]);
+    assert!(insert(2, 1400).is_err());
+    assert!(insert(3, 1030).is_err());
+    let token = serde_json::to_value(inserted.undo.unwrap()).unwrap()["token"].clone();
+    let undone = store.edit(Edit::Undo { token: serde_json::from_value(token).unwrap() }).unwrap();
+    assert!(undone.project.scenes[0].settings == before);
 }

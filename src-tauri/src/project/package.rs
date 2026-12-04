@@ -13,6 +13,7 @@ use uuid::Uuid;
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 mod progress;
+mod shared_media;
 use progress::ByteTransfer;
 pub(crate) use progress::PackageProgress;
 
@@ -120,8 +121,14 @@ fn visit_tree(
     Ok(())
 }
 
-fn check_assets(project: &Project, root: &Path) -> Result<(), String> {
-    for a in &project.assets {
+fn check_assets<'a>(
+    assets: impl Iterator<Item = &'a super::model::Asset>,
+    root: &Path,
+) -> Result<(), String> {
+    for a in assets {
+        if a.shared_source_id.is_some() {
+            return Err("패키지에 공용 소스의 원본 파일이 포함되어야 합니다.".into());
+        }
         let path = media_tree::checked(root, &a.project_relative_file())?;
         if !a.missing && !path.is_file() {
             return Err(format!("소스 파일을 찾을 수 없습니다. {}", a.name));
@@ -146,7 +153,14 @@ pub(super) fn export(
     let _lock = store.lock_project()?;
     let mut project = store.load()?;
     media_tree::recover(&root, project.media_transaction)?;
-    check_assets(&project, &root)?;
+    check_assets(
+        project
+            .assets
+            .iter()
+            .filter(|a| a.shared_source_id.is_none()),
+        &root,
+    )?;
+    let shared_files = shared_media::prepare(&mut project, &root)?;
     let mut id = identity(&root, store.id)?;
     if id.is_nil() {
         id = Uuid::new_v4();
@@ -186,7 +200,7 @@ pub(super) fn export(
         ("project.json", serde_json::to_vec(&project).map_err(err)?),
     ];
     let mut total: u64 = metadata.iter().map(|(_, data)| data.len() as u64).sum();
-    visit_tree(&root, "", &mut |_, _, meta| {
+    shared_media::visit_package_files(&root, &shared_files, &mut |_, _, meta| {
         if meta.is_file() {
             total = total
                 .checked_add(meta.len())
@@ -199,7 +213,7 @@ pub(super) fn export(
         zip.start_file(name, json).map_err(err)?;
         transfer.copy(data.as_slice(), &mut zip, data.len() as u64, name)?;
     }
-    visit_tree(&root, "", &mut |path, rel, meta| {
+    shared_media::visit_package_files(&root, &shared_files, &mut |path, rel, meta| {
         let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         if meta.is_dir() {
             zip.add_directory(format!("{rel}/"), stored).map_err(err)?;
@@ -326,7 +340,7 @@ impl Package {
         if project.title != self.header.title {
             return Err("패키지와 프로젝트의 제목이 일치하지 않습니다.".into());
         }
-        check_assets(&project, stage.path())?;
+        check_assets(project.assets.iter(), stage.path())?;
         fs::create_dir_all(store.media_dir()).map_err(err)?;
         let id = if copy { Uuid::new_v4() } else { self.header.id };
         fs::write(stage.path().join(ID_FILE), id.to_string()).map_err(err)?;

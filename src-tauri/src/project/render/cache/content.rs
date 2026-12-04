@@ -1,32 +1,13 @@
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use super::super::super::files::copy_and_hash;
 use std::{
     collections::VecDeque,
     fs::File,
-    io::{self, Read, Write},
+    io,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::SystemTime,
 };
-
-pub(super) fn copy_and_hash(
-    input: &mut impl Read,
-    output: &mut impl Write,
-) -> io::Result<([u8; 32], u64)> {
-    let mut hash = Sha256::new();
-    let mut count = 0;
-    let mut buffer = vec![0; 256 * 1024];
-    loop {
-        let n = input.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buffer[..n]);
-        output.write_all(&buffer[..n])?;
-        count += n as u64;
-    }
-    Ok((hash.finalize().into(), count))
-}
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Stamp {

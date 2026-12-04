@@ -124,13 +124,12 @@ impl Project {
         )
     }
 
-    pub(super) fn detach_style_reference(&mut self, id: Uuid) {
+    pub(super) fn detach_style_references(&mut self, ids: &std::collections::HashSet<Uuid>) {
         let mut changed = false;
         for style in &mut self.guideline_styles {
-            if style.reference_ids.contains(&id) {
-                style.reference_ids.retain(|asset| *asset != id);
-                changed = true;
-            }
+            let previous_count = style.reference_ids.len();
+            style.reference_ids.retain(|asset| !ids.contains(asset));
+            changed |= previous_count != style.reference_ids.len();
         }
         if changed {
             self.guidelines_revision += 1;

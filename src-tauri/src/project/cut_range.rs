@@ -166,6 +166,7 @@ impl ClipRange {
             });
         }
         let excerpt;
+        let right_id = Uuid::new_v4();
         if let Some(pos) = settings.clips.iter().position(|c| c.id == self.clip_id) {
             let mut left = settings.clips[pos];
             let placement = left.visual;
@@ -184,7 +185,7 @@ impl ClipRange {
                 end: cut_out,
             };
             left.duration_ms = self.start_ms;
-            right.id = Uuid::new_v4();
+            right.id = right_id;
             right.duration_ms -= self.end_ms;
             right.gap_ms = 0;
             right.visual.source.in_ms = cut_out;
@@ -233,7 +234,7 @@ impl ClipRange {
             }
             let mut right = left;
             left.duration_ms = self.start_ms;
-            right.id = Uuid::new_v4();
+            right.id = right_id;
             right.start_ms += self.start_ms;
             right.in_ms = cut_out;
             right.duration_ms -= self.end_ms;
@@ -248,6 +249,13 @@ impl ClipRange {
             }
         }
         project.edit_scene(scene_id, revision, settings)?;
+        project.clip_lineage.insert(
+            right_id,
+            super::clip_lineage::Parent {
+                clip_id: self.clip_id,
+                offset_ms: self.end_ms,
+            },
+        );
         if disposition == CutDisposition::Library {
             to_save.push(excerpt);
         }

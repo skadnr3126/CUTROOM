@@ -10,9 +10,10 @@ const bgmDrag = "application/x-cutroom-bgm-clip";
 
 type Props = {
   sections: Sections; clips: BgmClip[]; assets: Map<string, Asset>; scale: number; busy: boolean;
+  onSharedBgm: (asset: Asset, start: BgmAnchor) => void;
   dragAsset?: Asset; time: number; mediaDir: string; onChange: (clips: BgmClip[]) => void;
 };
-export function BgmTrack({sections, clips, assets, scale, busy, dragAsset, time, mediaDir, onChange}: Props) {
+export function BgmTrack({sections, clips, assets, scale, busy, dragAsset, time, mediaDir, onChange, onSharedBgm}: Props) {
   const lane = useRef<HTMLDivElement>(null);
   const [selected, select] = useState<string>();
   const [draft, setDraft] = useState<BgmClip>();
@@ -36,7 +37,7 @@ export function BgmTrack({sections, clips, assets, scale, busy, dragAsset, time,
   const measureUrl = activeAsset && !activeAsset.missing && !knownDuration ? sourceUrl(mediaDir, activeAsset) : undefined;
   const activeDuration = knownDuration ?? (measureUrl === measured?.url ? measured?.durationMs : undefined);
   const activeBounds = active && bgmBounds(active, sections, activeDuration);
-  const songs = Array.from(assets.values()).filter(a => a.kind === "audio" && !a.removedFromBin && !a.missing);
+  const songs = Array.from(assets.values()).filter(a => a.kind === "audio" && !a.removedFromBin && !a.missing && !a.sharedSourceId);
   function atX(x: number) {return (x - lane.current!.getBoundingClientRect().left) / scale;}
   function place(assetId: string, start: BgmAnchor, durationMs: number) {
     if (!Number.isFinite(durationMs) || durationMs < 1) {
@@ -65,6 +66,7 @@ export function BgmTrack({sections, clips, assets, scale, busy, dragAsset, time,
     }
     const snapped = anchorAt(sections, at, "start", 8/scale);
     const start = anchorTime(snapped, sections) < last.end ? snapped : anchorAt(sections, Math.min(at, last.end-1), "start", 0);
+    if (asset.sharedSourceId) { onSharedBgm(asset, start); return; }
     if (asset.durationMs && asset.durationMs > 0) place(asset.id, start, asset.durationMs);
     else setPending({ asset, start, id: crypto.randomUUID() });
   }
@@ -106,7 +108,8 @@ export function BgmTrack({sections, clips, assets, scale, busy, dragAsset, time,
       onDragLeave={e => {if (move.current && !e.currentTarget.contains(e.relatedTarget as Node | null)) setDraft(undefined);}}
       onDrop={e => {
         if (move.current) { dragClip(e,true); return; }
-        const asset = assets.get(e.dataTransfer.getData(sourceDragType));
+        const id = e.dataTransfer.getData(sourceDragType);
+        const asset = dragAsset?.id === id ? dragAsset : assets.get(id);
         if (asset?.kind === "audio" && !busy) {e.preventDefault();e.stopPropagation();add(asset,atX(e.clientX));}
       }}>
       {!clips.length && <span>BGM · 오디오를 여기에 놓으세요</span>}

@@ -1,10 +1,10 @@
-use super::{Project, ProjectStore, run_io, save};
+use super::{Project, ProjectStore, files::atomic_json, run_io, save};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs,
-    io::{ErrorKind, Write},
+    io::ErrorKind,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -37,18 +37,6 @@ pub(crate) mod transfer;
 pub(crate) struct Library {
     data: PathBuf,
     inner: Mutex<OpenProjects>,
-}
-
-fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    let mut tmp =
-        tempfile::NamedTempFile::new_in(path.parent().ok_or("저장 위치를 확인해 주세요.")?)
-            .map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut tmp, value).map_err(|e| e.to_string())?;
-    tmp.flush()
-        .and_then(|_| tmp.as_file().sync_all())
-        .map_err(|e| e.to_string())?;
-    tmp.persist(path).map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 impl Library {

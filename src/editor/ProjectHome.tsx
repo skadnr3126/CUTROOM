@@ -1,3 +1,4 @@
+import { SharedGuidelines } from "./SharedGuidelines";
 import { useEffect, useRef, useState } from "react";
 import { emit } from "@tauri-apps/api/event";
 import { Channel } from "@tauri-apps/api/core";
@@ -140,7 +141,7 @@ export function ProjectHome({session, resume}: {session: ProjectSession; resume:
   }
 
   return <main className="project-home">
-    <header className="home-header"><div className="brand"><Brand /></div><span>프로젝트 홈</span></header>
+    <header className="home-header"><div className="brand"><Brand /></div><span>프로젝트 홈</span><SharedGuidelines /></header>
     <div className="home-content">
       <div className="home-title">
         <h1>프로젝트</h1>

@@ -9,11 +9,14 @@ mod caption_track;
 pub(crate) mod capture;
 pub(crate) mod chat_timeline;
 mod clip_media;
+mod clip_lineage;
+mod edit_point_action;
 mod clip_volume;
 mod composition_layout;
 pub(crate) mod control;
 mod cut_range;
 mod drop_tree;
+mod edit_points;
 mod encoder_probe;
 #[cfg(windows)]
 pub(crate) mod file_drag;
@@ -28,7 +31,10 @@ mod model;
 mod package;
 mod render;
 mod scene_tools;
+pub(crate) mod shared_library;
+pub(crate) mod shared_guidelines;
 mod source_work;
+mod insert_video;
 mod split_clip;
 mod track_delete;
 #[cfg(test)]
@@ -64,8 +70,10 @@ pub(crate) struct ProjectStore {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProjectView {
+    edit_points: Vec<edit_points::EditPointView>,
     project: Project,
     media_dir: PathBuf,
+    shared_media_dir: PathBuf,
     export_available: bool,
     media_extensions: &'static [&'static str],
     undo: Option<UndoTarget>,
@@ -78,6 +86,19 @@ pub(crate) struct ProjectView {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Edit {
+    PlaceSharedSource(shared_library::Placement),
+    InsertVideo {
+        scene_id: Uuid,
+        expected: u32,
+        asset_id: Uuid,
+        at_ms: u64,
+        clip_id: Uuid,
+    },
+    ApplyAtEditPoint {
+        number: u32,
+        expected: u32,
+        action: edit_point_action::Action,
+    },
     DeleteTrackRange {
         scene_id: Uuid,
         expected: u32,
@@ -181,6 +202,16 @@ pub(crate) enum Edit {
     RemoveSource {
         id: Uuid,
     },
+    AddEditPoint {
+        scene_id: Uuid,
+        expected: u32,
+        at_ms: u64,
+        clip_id: Option<Uuid>,
+    },
+    RemoveEditPoint { number: u32 },
+    RemoveSources {
+        ids: Vec<Uuid>,
+    },
 }
 
 impl ProjectStore {
@@ -224,6 +255,7 @@ impl ProjectStore {
                         .ok_or("기존 공통 지침의 기본 스타일을 찾을 수 없습니다.")?;
                     default.text = std::mem::take(&mut project.legacy_guidelines);
                 }
+                shared_library::resolve_paths(&mut project, &self.app_data);
                 Ok(project)
             }
             Err(error)
@@ -248,8 +280,10 @@ impl ProjectStore {
 
     fn view_with_undo(&self, project: Project, undo: Option<UndoTarget>) -> ProjectView {
         ProjectView {
+            edit_points: project.edit_point_views(),
             project,
             media_dir: self.media_dir(),
+            shared_media_dir: shared_library::media_dir(&self.app_data),
             media_extensions: files::MEDIA_EXTENSIONS,
             export_available: files::find_tool(&self.app_data, "ffmpeg").is_some(),
             undo,
@@ -357,6 +391,16 @@ impl ProjectStore {
             let mut cuts_to_save = Vec::new();
             let previous_order = (!project.bgm.is_empty() && !undoing).then(|| undo::order(project));
             match edit {
+                Edit::PlaceSharedSource(placement) => {
+                    inverse = placement.apply(project, &self.app_data)?;
+                }
+                Edit::InsertVideo { scene_id, expected, asset_id, at_ms, clip_id } => {
+                    let asset = project.asset(asset_id)?;
+                    let duration = insert_video::source_duration(asset, media, &self.app_data)?;
+                    inverse = Some(insert_video::apply(
+                        project, scene_id, expected, asset_id, at_ms, clip_id, duration,
+                    )?);
+                }
                 Edit::DeleteTrackRange {
                     scene_id, expected, track, start_ms, end_ms,
                 } => {
@@ -366,6 +410,9 @@ impl ProjectStore {
                 }
                 Edit::SplitClip { scene_id, expected, clip_id, at_ms } => {
                     inverse = Some(split_clip::apply(project, scene_id, expected, clip_id, at_ms)?);
+                }
+                Edit::ApplyAtEditPoint { number, expected, action } => {
+                    inverse = action.apply(project, number, expected, media, &self.app_data)?;
                 }
                 Edit::SetBgm { expected, clips } => inverse = project.edit_bgm(expected, clips)?,
                 Edit::SceneTool {
@@ -496,13 +543,14 @@ impl ProjectStore {
                     });
                 }
                 Edit::RemoveSource { id } => {
-                    let asset = project
-                        .assets
-                        .iter_mut()
-                        .find(|asset| asset.id == id)
-                        .ok_or("삭제할 소스 카드를 찾을 수 없습니다.")?;
-                    asset.removed_from_bin = true;
-                    project.detach_style_reference(id);
+                    project.remove_sources([id])?;
+                }
+                Edit::AddEditPoint { scene_id, expected, at_ms, clip_id } => {
+                    project.add_edit_point(scene_id, expected, at_ms, clip_id)?;
+                }
+                Edit::RemoveEditPoint { number } => project.remove_edit_point(number)?,
+                Edit::RemoveSources { ids } => {
+                    project.remove_sources(ids)?;
                 }
                 Edit::CreateFolder {
                     id,
@@ -597,7 +645,7 @@ pub(crate) async fn project_relink_media(
                 let i = p
                     .assets
                     .iter()
-                    .position(|a| a.id == asset_id && a.missing && !a.removed_from_bin)
+                    .position(|a| a.id == asset_id && a.missing && !a.removed_from_bin && a.shared_source_id.is_none())
                     .ok_or("다시 연결할 누락 소스가 없습니다.")?;
                 let old = p.assets.remove(i);
                 if old.expected_path(media).exists()

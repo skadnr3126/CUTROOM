@@ -14,7 +14,7 @@ use tempfile::{NamedTempFile, TempPath};
 use uuid::Uuid;
 
 use super::drop_tree::{self, DropFolder};
-use super::{ProjectStore, ProjectView, files, model::Kind, run_io};
+use super::{ProjectStore, ProjectView, files, model::Kind, run_io, shared_library};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +97,31 @@ impl Batch {
             .map_err(|_| "소스 파일을 복사할 수 없습니다.")?;
         file.written += bytes.len() as u64;
         Ok(())
+    }
+
+    fn import_shared(
+        self,
+        store: &ProjectStore,
+        folder_id: Option<Uuid>,
+    ) -> Result<shared_library::Inventory, String> {
+        if self.media != store.media_dir() {
+            return Err("다른 프로젝트의 파일 전송입니다.".into());
+        }
+        let mut inputs = Vec::with_capacity(self.files.len());
+        for file in &self.files {
+            if file.written != file.source.size {
+                return Err(format!(
+                    "파일 전송이 완료되지 않았습니다. ({})",
+                    file.source.name
+                ));
+            }
+            inputs.push((
+                file.file.as_ref(),
+                file.source.name.as_str(),
+                file.source.folder_index,
+            ));
+        }
+        shared_library::import_tree(&store.app_data, folder_id, &self.folders, &inputs)
     }
 
     fn import(
@@ -242,9 +267,76 @@ pub(crate) async fn end_media_drop(
     .await
 }
 
+#[tauri::command]
+pub(crate) async fn end_shared_media_drop(
+    app: tauri::AppHandle,
+    store: ProjectStore,
+    inbox: State<'_, DropInbox>,
+    id: Uuid,
+    folder_id: Option<Uuid>,
+) -> Result<super::shared_library::Inventory, String> {
+    let batch = inbox
+        .0
+        .lock()
+        .map_err(|_| "파일을 가져올 수 없습니다.")?
+        .take_if(|batch| batch.id == id)
+        .ok_or("파일 전송이 종료되었습니다.")?;
+    run_io(move || {
+        let inventory = batch.import_shared(&store, folder_id)?;
+        let _ = tauri::Emitter::emit(&app, "cutroom-shared-sources-changed", ());
+        Ok(inventory)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_explorer_drop_commits_completed_folder_tree_to_current_location() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProjectStore::new(dir.path().to_owned());
+        let groups = |rows| serde_json::from_value(rows).unwrap();
+        let inventory = Batch::new(&store.media_dir(), vec![], groups(json!([{"name":"방송"}])))
+            .unwrap()
+            .import_shared(&store, None)
+            .unwrap();
+        let destination = inventory.folders[0].id;
+        let image = include_bytes!("../../icons/32x32.png");
+        let make = || {
+            Batch::new(&store.media_dir(),
+                vec![DropFile {folder_index: Some(1), name: "표지.png".into(), size: image.len() as u64}],
+                groups(json!([{"name":"채널"},{"name":"인트로","parentIndex":0},{"name":"빈 폴더","parentIndex":0}])),
+            ).unwrap()
+        };
+        let mut partial = make();
+        partial.append(0, 0, &image[..10]).unwrap();
+        assert!(partial.import_shared(&store, Some(destination)).is_err());
+        assert_eq!(
+            shared_library::list(&store.app_data).unwrap().folders.len(),
+            1
+        );
+        let mut ready = make();
+        ready.append(0, 0, image).unwrap();
+        let library = ready.import_shared(&store, Some(destination)).unwrap();
+        let folder = |parent, name| {
+            library
+                .folders
+                .iter()
+                .find(|f| f.parent_id == Some(parent) && f.name == name)
+                .unwrap()
+                .id
+        };
+        let channel = folder(destination, "채널");
+        let intro = folder(channel, "인트로");
+        folder(channel, "빈 폴더");
+        assert_eq!(library.entries.len(), 1);
+        assert_eq!(library.entries[0].folder_id, Some(intro));
+        assert_eq!(library.entries[0].name, "표지.png");
+        assert_eq!(fs::read_dir(store.media_dir()).unwrap().count(), 0);
+    }
 
     #[test]
     #[ignore = "Run with CUTROOM_TEST_TOOLS pointing to FFmpeg"]

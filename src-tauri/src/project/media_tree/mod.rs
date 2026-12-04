@@ -60,6 +60,9 @@ pub(super) fn checked(root: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 pub(super) fn valid_asset(a: &Asset) -> bool {
+    if a.shared_source_id.is_some() {
+        return a.project_file.is_none() && a.disk.is_none();
+    }
     let Some(rel) = &a.project_file else {
         return true;
     };
@@ -108,7 +111,7 @@ pub(super) fn registered_file<'a>(project: &'a mut Project,media:&Path,path:&Pat
     let directory=dunce::canonicalize(media).map_err(|e|e.to_string())?;
     let Ok(relative)=path.strip_prefix(directory) else{return Ok(None)};
     let relative=format!("media/{}",relative.to_string_lossy().replace(std::path::MAIN_SEPARATOR,"/")).to_lowercase();
-    project.assets.iter_mut().find(|asset|!asset.missing && !asset.removed_from_bin && asset.project_relative_file().to_lowercase()==relative)
+    project.assets.iter_mut().find(|asset|asset.shared_source_id.is_none() && !asset.missing && !asset.removed_from_bin && asset.project_relative_file().to_lowercase()==relative)
         .map(Some).ok_or_else(||"파일이 아직 보관함에 준비되지 않았습니다. 저장이 끝난 뒤 다시 시도해 주세요.".into())
 }
 
@@ -123,6 +126,7 @@ impl Layout {
             assets: p
                 .assets
                 .iter()
+                .filter(|a| a.shared_source_id.is_none())
                 .map(|a| (a.id, (a.folder_id, a.name.clone(), a.removed_from_bin)))
                 .collect(),
         })
@@ -231,9 +235,10 @@ pub(super) fn materialize(
     let mut reserved: HashSet<_> = p
         .assets
         .iter()
+        .filter(|a| a.shared_source_id.is_none())
         .map(|a| translate(&a.project_relative_file(), &moves).to_lowercase())
         .collect();
-    for a in &mut p.assets {
+    for a in p.assets.iter_mut().filter(|a| a.shared_source_id.is_none()) {
         let original = a.project_relative_file().into_owned();
         let old = translate(&original, &moves);
         let before = before.assets.get(&a.id);

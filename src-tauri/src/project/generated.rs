@@ -18,7 +18,7 @@ pub(super) fn valid_assets(project: &Project) -> bool {
     project.assets.iter().all(|a| {
         Kind::from_extension(&a.extension) == Some(a.kind)
             && media_tree::valid_asset(a)
-            && (a.missing || seen.insert(a.project_relative_file().to_lowercase()))
+            && (a.shared_source_id.is_some() || a.missing || seen.insert(a.project_relative_file().to_lowercase()))
     })
 }
 

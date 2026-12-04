@@ -3,6 +3,7 @@ import { sceneLabel, type Scene } from "./project";
 import { SceneTitleInput, type SceneRename } from "./SceneTitleInput";
 import { ScriptComposer } from "./ScriptComposer";
 import type { useScriptDraft, TextRange } from "./scriptDraft";
+import type { useSceneScriptAutosave } from "./useSceneScriptAutosave";
 import { VerticalSplit } from "./VerticalSplit";
 import { useReorderDrag } from "./useReorderDrag";
 
@@ -12,7 +13,8 @@ type Props = {
   script: ReturnType<typeof useScriptDraft>;
   scenes: Scene[];
   scene: Scene | null;
-  draftText: string;
+  writing: ReturnType<typeof useSceneScriptAutosave>;
+  scriptBusy: boolean;
   draftNotes: string;
   dirty: boolean;
   busy: boolean;
@@ -36,7 +38,7 @@ function savedMode(): ScriptMode {
   catch { return "write"; }
 }
 
-export function ScriptPanel({ script, scenes, scene, draftText, draftNotes, dirty, busy, timelineJump, onChoose, rename, onCreate, onReadText, onAddSelection, onEdit, onSave, onMove, onRemove }: Props) {
+export function ScriptPanel({ script, scenes, scene, writing, scriptBusy, draftNotes, dirty, busy, timelineJump, onChoose, rename, onCreate, onReadText, onAddSelection, onEdit, onSave, onMove, onRemove }: Props) {
   const [mode, setMode] = useState(savedMode);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const reorder = useReorderDrag("application/x-cutroom-scene", "script-list", scenes.map(s => s.id), busy, onMove, "y");
@@ -123,8 +125,14 @@ export function ScriptPanel({ script, scenes, scene, draftText, draftNotes, dirt
                 </div>
                 {expanded && <div className="scene-card-body" id={bodyId}>
                   <textarea aria-label={`${label} 대본 내용`} rows={1} placeholder="대본 내용을 입력하세요."
-                    disabled={busy} value={draftText} onChange={event => onEdit("text", event.target.value)} />
-                  {draftText !== entry.text && <button className="button compact" disabled={busy} onClick={onSave}>저장</button>}
+                    disabled={scriptBusy} value={writing.drafts.get(entry.id)?.text ?? entry.text}
+                    onCompositionStart={() => writing.compose(entry.id, true)}
+                    onCompositionEnd={() => writing.compose(entry.id, false)}
+                    onBlur={() => writing.compose(entry.id, false)}
+                    onChange={event => onEdit("text", event.target.value)} />
+                  <span className="muted" role="status">{writing.failures.get(entry.id) ??
+                    (writing.drafts.has(entry.id) ? "저장 대기 중" : "저장됨")}</span>
+                  {writing.failures.has(entry.id) && <button className="button compact" disabled={scriptBusy} onClick={() => writing.retry(entry)}>내 입력 저장</button>}
                 </div>}
               </div>;
             })}
@@ -135,7 +143,7 @@ export function ScriptPanel({ script, scenes, scene, draftText, draftNotes, dirt
                 onClick={() => rename.start(scene, "script")}>{sceneLabel(scene, selectedIndex)}</button>
               <div className="inline-buttons">
                 <button className="button icon danger" type="button" disabled={busy} onClick={() => onRemove(scene)} aria-label="구간 삭제">×</button>
-                <button className="button primary compact" disabled={busy || !dirty}>저장</button>
+                <button className="button primary compact" disabled={busy || !dirty}>메모 저장</button>
               </div>
             </div>
             <label htmlFor="scene-notes">기타 특이 사항</label>

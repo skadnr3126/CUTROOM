@@ -24,7 +24,7 @@ impl Clip {
 }
 
 impl Project {
-    fn bgm_anchor_at(&self, time: u64, is_end: bool) -> Result<Anchor, String> {
+    pub(in super::super) fn bgm_anchor_at(&self, time: u64, is_end: bool) -> Result<Anchor, String> {
         let mut elapsed = 0u64;
         for scene in &self.scenes {
             let next = elapsed.saturating_add(scene.settings.duration_ms);

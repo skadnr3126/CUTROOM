@@ -19,8 +19,11 @@ async function request(command) {
     let response = "";
     const rendersVideo = command.action === "export_scene" ||
       (command.action === "cut_clip_range" && command.disposition === "library");
-    socket.setTimeout(rendersVideo ? 30 * 60_000 : 90_000,
-      () => socket.destroy(new Error("컷룸 응답 시간이 초과되었습니다. 타임라인을 조회해 반영 여부를 확인하세요.")));
+    const importsSharedMedia = ["import_shared_sources", "publish_shared_sources", "publish_shared_folder"].includes(command.action);
+    socket.setTimeout(rendersVideo || importsSharedMedia ? 30 * 60_000 : 90_000,
+      () => socket.destroy(new Error(importsSharedMedia || command.action === "organize_shared_library"
+        ? "컷룸 응답 시간이 초과되었습니다. 공용 보관함을 조회해 반영 여부를 확인하세요."
+        : "컷룸 응답 시간이 초과되었습니다. 타임라인을 조회해 반영 여부를 확인하세요.")));
     socket.on("error", reject);
     socket.on("connect", () => socket.write(JSON.stringify({ token: endpoint.token, command }) + "\n"));
     socket.on("data", chunk => { response += chunk; });
@@ -57,7 +60,34 @@ function tool(action, description, inputSchema) {
     }
   });
 }
-tool("timeline", "List the open Cutroom project's scenes, durations, IDs and revisions.", {});
+tool("timeline", "List the open Cutroom project's scenes, durations, IDs, revisions and source-bin folders (id, name and parentId), including empty folders. For creative work read get_shared_guidelines for the user's current production direction.", {});
+tool("get_shared_guidelines", "Read the user's shared production brief and its revision. For work such as writing scripts, designing captions, making media or creative editing, read this before making style choices.", {});
+tool("set_shared_guidelines", "Save the full production brief shared by all Cutroom projects on this computer. Use when the user asks to change the shared brief. Read it first, keep unrelated text, and on conflict read the latest version before editing.", {
+  expected: z.number().int().nonnegative().max(0xffffffff).describe("Revision from get_shared_guidelines"),
+  text: z.string().describe("Complete updated brief including paragraph breaks. An empty string clears it.")
+});
+const markerProject = z.string().uuid().describe("Target project ID previously read from timeline");
+const markerNumber = z.number().int().positive().max(0xffffffff).describe("Permanent edit point number within this project");
+tool("list_edit_points", "List this project's numbered edit points, including those whose original target needs attention. Use for requests such as '편집점 1'.", {
+  projectId: markerProject
+});
+tool("resolve_edit_point", "Locate a numbered edit point in the current edit without moving the playhead. Returns current scene-relative atMs, scene revision (expected), and clipId and clip-relative clipAtMs when applicable. Fails for an unavailable target.", {
+  projectId: markerProject, number: markerNumber
+});
+tool("add_edit_point", "Create a numbered edit point at an explicit scene-relative time. To mark a specific visual placement, supply its clipId. Returns its assigned number. If the response is lost, list points to check before creating another.", {
+  projectId: markerProject, sceneId, expected, atMs, clipId: z.string().uuid().optional()
+});
+tool("remove_edit_point", "Remove the specified numbered edit point from its project. Use the number from list_edit_points.", {
+  projectId: markerProject, number: markerNumber
+});
+tool("apply_at_edit_point", "Edit the saved target of a numbered point. Resolve the number before writing and pass its expected scene revision. The target is checked again at commit. On a conflict resolve it again and review the intended edit before retrying. Does not use the shared playhead.", {
+  projectId: markerProject, number: markerNumber, expected,
+  edit: z.discriminatedUnion("type", [
+    z.object({type: z.literal("addCaption"), text: captionText}).strict(),
+    z.object({type: z.literal("insertVideo"), assetId: z.string().uuid()}).strict(),
+    z.object({type: z.literal("splitClip")}).strict()
+  ])
+});
 const bgmAnchor = z.object({sceneId, offsetMs:atMs.nullable().describe("0 = scene start, null = follow the scene end, or a scene-relative millisecond position")}).strict();
 const bgmClip = z.object({
   id:z.string().uuid().describe("Stable BGM clip ID. Generate once for an addition and reuse when retrying."),
@@ -78,15 +108,60 @@ tool("set_bgm", "Add or update one timeline BGM. The maximum placement is one pa
 tool("delete_bgm", "Remove one timeline BGM clip, preserving its source music in the bin. Pass the clip previously read from list_bgm. Undoable.", {
   projectId:bgmProject, expected:bgmClip
 });
-tool("get_selection", "Read the active editor selection and timeline playhead, in milliseconds. volumeTarget identifies the selected clip or dedicated audio for clip volume tools.", {});
+tool("get_selection", "Read the active editor selection and timeline playhead, in milliseconds. For a selected shared-library item, sharedSourceId identifies the reusable source. sourceId refers to a project asset. volumeTarget identifies selected audio for clip volume tools.", {});
 tool("get_asset", "Resolve an asset in the open project to its media path, duration and audio metadata.", {assetId:z.string().uuid()});
-tool("scene", "Read a scene including its captions, source placements and current revision.", { sceneId });
+tool("scene", "Read a scene including its script (text), captions, source placements and current revision.", { sceneId });
+tool("add_scene", "Append a scene to the open timeline. Omit text for an empty scene, or supply its script. Returns projectId, sceneId and revision for subsequent edits. Undoable. If the response is lost, inspect timeline before creating another scene.", {
+  projectId: z.string().uuid().describe("Open project ID from timeline"),
+  text: z.string().regex(/\S/, "Omit text for an empty scene.").optional().describe("Initial script for this scene, including paragraph breaks")
+});
+tool("set_scene_script", "Save the complete script for one scene. Read scene first and preserve any passages outside the requested edit. Undoable.", {
+  sceneId, expected, text: z.string().describe("Full script including paragraph breaks. An empty string clears the script.")
+});
 const clipScope = {
   projectId: z.string().uuid().describe("Open project ID from timeline"),
   sceneId
 };
 const editClip = { ...clipScope, expected };
 const clipId = z.string().uuid().describe("ID from scene.clips or scene.overlays. For a single scene.visual with no clips, use sceneId.");
+const sharedFolder = z.string().uuid().nullable().describe("Folder ID from list_shared_sources, or null for the library root");
+const sharedEntry = z.string().uuid().describe("Entry ID for one named library file at its specific location");
+tool("list_shared_sources", "Browse the shared library. Returns folders and named source entries with full library paths. Omit filters to list everything. Use sharedSourceId for timeline placement and entryId to organize one location.", {
+  folderPath: z.string().optional().describe("Case-insensitive folder path from the library root, e.g. /브랜드/인트로. Windows backslashes are also accepted. Default /"),
+  recursive: z.boolean().optional().describe("Include descendant folders and files. Default true; false lists only immediate children"),
+  query: z.string().optional().describe("Case-insensitive substring of the displayed file name"),
+  kind: z.enum(["video", "image", "audio"]).optional()
+});
+tool("organize_shared_library", "Organize shared folders and file entries by stable IDs from list_shared_sources. Removing a folder moves its contents into its parent. Returns the updated shared inventory.", {
+  edit: z.discriminatedUnion("type", [
+    z.object({type: z.literal("createFolder"), id: z.string().uuid().describe("Fresh UUID for the new folder"), parentId: sharedFolder, name: z.string().min(1)}).strict(),
+    z.object({type: z.literal("renameFolder"), id: z.string().uuid(), name: z.string().min(1)}).strict(),
+    z.object({type: z.literal("moveFolder"), id: z.string().uuid(), parentId: sharedFolder}).strict(),
+    z.object({type: z.literal("removeFolder"), id: z.string().uuid()}).strict(),
+    z.object({type: z.literal("moveEntries"), entryIds: z.array(sharedEntry).min(1), folderId: sharedFolder}).strict(),
+    z.object({type: z.literal("renameEntry"), id: sharedEntry, name: z.string().min(1)}).strict()
+  ])
+});
+tool("import_shared_sources", "Import local media files or entire directory trees into the shared library for reuse by any project. Preserves the dropped folders and supported image, video and audio files. Returns the updated inventory.", {
+  paths: z.array(z.string().min(1)).min(1).describe("Absolute local paths to files or directories"),
+  destFolderId: sharedFolder.optional().describe("Destination shared folder ID; defaults to the library root")
+});
+tool("publish_shared_sources", "Publish selected source-bin files to the computer's shared library. List project sources first. Return the shared library inventory after publishing.", {
+  projectId: z.string().uuid(), assetIds: z.array(z.string().uuid()).min(1),
+  destFolderId: sharedFolder.optional().describe("Destination shared folder ID; defaults to the library root")
+});
+tool("publish_shared_folder", "Copy an open project's source-bin folder into the shared library, preserving the selected folder, its subfolders (including empty ones) and their media. Returns the updated shared inventory. Repeated publication merges matching paths.", {
+  projectId: z.string().uuid().describe("Open project ID from timeline"),
+  projectFolderId: z.string().uuid().describe("Source folder id from timeline.folders"),
+  destFolderId: sharedFolder.optional()
+});
+tool("place_shared_source", "Place a shared video, image or audio directly on the open project's timeline. Read timeline and the target scene first. Returns the project assetId, scene revision and clipId. Dedicated scene audio returns clipId: null, while visuals and BGM return their saved clip ID.", {
+  ...editClip, sharedSourceId: z.string().uuid().describe("Source ID returned by list_shared_sources"), atMs,
+  clipId: z.string().uuid().describe("Generate a fresh placement UUID, reuse it if the outcome is uncertain and check the scene or list_bgm before retrying."),
+  track: z.number().int().min(0).max(0xffffffff).optional().describe("Visuals: 0 or omitted for the main track; a positive number for an overlay. Omit for audio."),
+  durationMs: z.number().int().positive().optional().describe("Optional placement duration in milliseconds. Image default is 3000 ms."),
+  audioTarget: z.enum(["bgm","scene"]).optional().describe("Audio only: bgm (default) for a music clip at atMs, or scene for the dedicated audio track at 0 ms with no durationMs.")
+});
 const volumeTarget = z.discriminatedUnion("kind", [
   z.object({kind: z.literal("clip"), clipId}).strict(),
   z.object({kind: z.literal("sceneAudio")}).strict()
@@ -97,6 +172,14 @@ tool("get_clip_volume", "Read the saved volume (0–100%, default 100), mute swi
 tool("set_clip_volume", "Set one placement's volume in preview and MP4 export. Use get_clip_volume for the current revision and mute state. Changing volume preserves the mute switch and other uses of the same source. Undoable.", {
   ...editClip, target: volumeTarget,
   volume: z.number().int().min(0).max(100).describe("Percentage of source level. 0 = silent, 100 = original.")
+});
+tool("list_bin_sources", "List the open project's source cards and their asset IDs, kinds, folders and missing status.", {});
+tool("remove_bin_sources", "Remove one or more source cards from the open project's source bin in one edit. Look up projectId and asset IDs with list_bin_sources. Files and existing timeline placements remain available to the project.", {
+  projectId: z.string().uuid(), assetIds: z.array(z.string().uuid()).min(1)
+});
+tool("list_bin_videos", "List available source-bin videos in the open project with their IDs, folders and durations.", {});
+tool("insert_video", "Insert a full bin video on the main visual track at a scene-relative time. Splits a clip at an interior insertion point and pushes overlapping clips forward until a gap absorbs the shift. Undoable as one edit.", {
+  ...editClip, assetId: z.string().uuid().describe("Video ID from list_bin_videos, import_video or register_output"), atMs
 });
 const clipMs = z.number().int().nonnegative().describe("Milliseconds from the clip's timeline start, including trim.offsetMs if present");
 tool("split_clip", "Split a video or image clip at one time and keep both parts on the timeline. No media file is created. Read scene before editing and again for the new clip IDs. Undoable.", {

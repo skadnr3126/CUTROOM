@@ -91,6 +91,76 @@ fn sound(ff: &Path, file: &Path) -> Vec<i16> {
 }
 
 #[test]
+#[ignore = "Requires CUTROOM_TEST_TOOLS with FFmpeg and FFprobe"]
+fn shared_video_exports_picture_and_sound_after_the_import_file_is_removed() {
+    use crate::project::{Edit, ProjectStore, shared_library};
+    let dir = tempdir().unwrap();
+    let ff = ffmpeg();
+    let probe_name = format!("ffprobe{}", env::consts::EXE_SUFFIX);
+    let tools = dir.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    let probe = ff.with_file_name(&probe_name);
+    if fs::hard_link(&probe, tools.join(&probe_name)).is_err() {
+        fs::copy(&probe, tools.join(&probe_name)).unwrap();
+    }
+    let publisher_dir = dir.path().join("촬영 프로젝트");
+    let take_dir = publisher_dir.join("media/촬영/인트로");
+    fs::create_dir_all(&take_dir).unwrap();
+    crate::project::save(&publisher_dir, &Project::default()).unwrap();
+    let publisher = ProjectStore::at(dir.path().into(), publisher_dir, Uuid::new_v4());
+    let original = take_dir.join("intro.mp4");
+    video(&ff, &original, "red", 440);
+    let store = ProjectStore::new(dir.path().into());
+    let library =
+        shared_library::import_paths(dir.path(), std::slice::from_ref(&original)).unwrap();
+    let source_id = library.sources[0].id;
+    let (project, _) = publisher.sync_media().unwrap();
+    let folder = project.folders.iter().find(|f| f.name == "촬영").unwrap();
+    let published = shared_library::publish_folder(&publisher, folder.id, None).unwrap();
+    let intro = published
+        .folders
+        .iter()
+        .find(|f| f.name == "인트로")
+        .unwrap();
+    let entry = published
+        .entries
+        .iter()
+        .find(|e| e.folder_id == Some(intro.id))
+        .unwrap();
+    assert_eq!(entry.shared_source_id, source_id);
+    assert_eq!(published.sources.len(), 1);
+    fs::remove_file(original).unwrap();
+    let view = store.edit(Edit::AddScene { text: None }).unwrap();
+    let scene = &view.project.scenes[0];
+    store
+        .edit(
+            serde_json::from_value(json!({
+                "type":"placeSharedSource", "sharedSourceId":entry.shared_source_id,
+                "sceneId":scene.id, "expected":scene.revision, "atMs":0, "clipId":Uuid::new_v4()
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+    let reopened = store.sync_media().unwrap().0;
+    assert_eq!(fs::read_dir(store.media_dir()).unwrap().count(), 0);
+    let output = dir.path().join("finished.mp4");
+    Export {
+        ffmpeg: &ff,
+        media: &store.media_dir(),
+        project: &reopened,
+        styles: &[],
+        cache_root: None,
+    }
+    .write(&output, 0..1)
+    .unwrap();
+    let pixels = frame(&ff, &output, "0.2");
+    let center = &pixels[(360 * 1280 + 640) * 3..][..3];
+    assert!(center[0] > 200 && center[1] < 35 && center[2] < 35);
+    assert!(sound(&ff, &output).iter().any(|s| s.unsigned_abs() > 500));
+}
+
+#[test]
 #[ignore = "Requires CUTROOM_TEST_TOOLS with FFmpeg"]
 fn repeat_export_reuses_only_current_parts_and_remixes_bgm() {
     let ff = ffmpeg();
