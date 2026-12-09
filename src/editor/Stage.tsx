@@ -1,8 +1,9 @@
 import { emit } from "@tauri-apps/api/event";
 import { openSession, type EditorSeek } from "./projectSession";
+import { usePreviewCapture } from "./usePreviewCapture";
 import { useCutroomEvent } from "./useCutroomEvent";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { sceneLabel, mediaTrack, type ClipEdit, type SceneSettings, type SceneTool, sourceDragType, sourceUrl, timelineTime, videoDuration, type Asset, type MediaTrack, type Project, type Scene } from "./project";
+import { sceneLabel, mediaVersion, mediaTrack, type ClipEdit, type SceneSettings, type SceneTool, sourceDragType, sourceUrl, timelineTime, videoDuration, type Asset, type MediaTrack, type Project, type Scene } from "./project";
 import { EditPointControls, EditPointFlags, positionEditPoints } from "./EditPoints";
 import type { EditPoint, EditPointEdit } from "./project";
 import { CaptionTrack } from "./CaptionTrack";
@@ -121,7 +122,7 @@ export function Stage({ sharedLibrary, onPlaceShared, editPoints, onEditPoint, i
         return;
       }
       const sourceMs = item.kind === "video" ? await videoDuration(mediaDir,item) : 3000;
-      if (item.kind === "video" && sourceMs != null && item.durationMs == null) setMeasured(old => ({...old,[item.id]:sourceMs}));
+      if (item.kind === "video" && sourceMs != null && item.durationMs == null) rememberDuration(item, sourceMs);
       const durationMs = Math.min(sourceMs ?? (item.kind === "video" ? scene.durationMs : 3000),86_400_000);
       clip = {id:crypto.randomUUID(),assetId:item.id,inMs:0,track,startMs:0,durationMs,
         trim: item.kind === "video" ? {offsetMs:0,outMs:durationMs} : undefined};
@@ -164,6 +165,7 @@ export function Stage({ sharedLibrary, onPlaceShared, editPoints, onEditPoint, i
     (owner, target, value) => onSceneTool(owner, { type: "setClipVolume", target, volume: value }));
   const binAssets = useMemo(() => project.assets.filter((asset) => !asset.removedFromBin && !asset.sharedSourceId), [project.assets]);
   const [menu, setMenu] = useState<MenuAction | null>(null);
+  useEffect(() => { setDragId(null); setMenu(null); }, [sharedLibrary.group?.id]);
   const labelWidth = scope === "detail" ? 63 : 0;
   const scopeDuration = playbackEnd - playbackStart;
   const zoom = useTimelineZoom(scope, scopeDuration, Math.max(0, Math.min(scopeDuration, position - playbackStart)), labelWidth);
@@ -173,7 +175,19 @@ export function Stage({ sharedLibrary, onPlaceShared, editPoints, onEditPoint, i
   const editViewport = { left: viewport.left - leadingWidth, right: viewport.right - leadingWidth };
   const dragAsset = dragId ? byId.get(dragId) ?? sharedLibrary.sources.find(asset => asset.id === dragId) : undefined;
   const draggingVisual = !busy && !!dragAsset && dragAsset.kind !== "audio";
-  const [measured, setMeasured] = useState<Record<string, number>>({});
+  const [durations, setDurations] = useState<Record<string, { version: string; ms: number }>>({});
+  const measured = useMemo(() => {
+    const current: Record<string, number> = {};
+    for (const [id, entry] of Object.entries(durations)) {
+      const asset = byId.get(id);
+      if (asset && mediaVersion(asset) === entry.version) current[id] = entry.ms;
+    }
+    return current;
+  }, [byId, durations]);
+
+  function rememberDuration(asset: Asset, ms: number) {
+    setDurations(old => ({ ...old, [asset.id]: { version: mediaVersion(asset), ms } }));
+  }
 
   function clipRange(target: TimelinePiece) {
     if (!target.visual) return null;
@@ -227,7 +241,8 @@ export function Stage({ sharedLibrary, onPlaceShared, editPoints, onEditPoint, i
     const target = sections.find(entry => entry.scene.id === request.sceneId);
     if (target) {
       pendingSeek.current = undefined;
-      selectSceneAt(request.sceneId, target.start + request.atMs);
+      if (request.capture) void previewCapture.reply(request.capture);
+      else selectSceneAt(request.sceneId, target.start + request.atMs);
     }
   }, [sections]);
 
@@ -334,6 +349,21 @@ export function Stage({ sharedLibrary, onPlaceShared, editPoints, onEditPoint, i
   const addTarget = addingCaption && sections.find(s => s.scene.id === addingCaption.scene.id);
   const captionTarget = captionDraft && sections.find(s => s.scene.id === captionDraft.sceneId);
   const playheadSection = current && sections[current.index];
+  const previewCapture = usePreviewCapture({
+    position: mode === "timeline" && !liveTrack && playheadSection ? {
+      sceneId: playheadSection.scene.id,
+      revision: playheadSection.scene.revision,
+      atMs: Math.min(playheadSection.durationMs - 1, Math.floor(time - playheadSection.start)),
+    } : null,
+    playing,
+    assets: byId,
+    pause: () => setPlaying(false),
+    move: (id, atMs) => {
+      const target = sections.find(entry => entry.scene.id === id);
+      if (!target || atMs >= target.durationMs) throw new Error("구간과 재생 위치를 확인해 주세요.");
+      selectSceneAt(id, target.start + atMs);
+    },
+  });
   const positionedPoints = useMemo(() => positionEditPoints(editPoints, sections, byId), [editPoints, sections, byId]);
   function jumpToEditPoint(point: EditPoint) {
     if (point.atMs === null || point.problem) return;
@@ -505,7 +535,7 @@ export function Stage({ sharedLibrary, onPlaceShared, editPoints, onEditPoint, i
 
   function measureUnknownDuration(asset: Asset) {
     if (asset.durationMs == null && measured[asset.id] == null) {
-      return (ms: number) => setMeasured(old => ({ ...old, [asset.id]: ms }));
+      return (ms: number) => rememberDuration(asset, ms);
     }
   }
 
@@ -586,6 +616,8 @@ export function Stage({ sharedLibrary, onPlaceShared, editPoints, onEditPoint, i
         <section className="panel monitor" id="preview-pane" aria-labelledby="monitor-title">
           <header className="panel-header">
             <h2 id="monitor-title">미리보기</h2>
+            {!liveTrack && mode === "timeline" && <button className="button compact" disabled={!current || busy}
+              title="현재 편집본을 일시 정지하고 PNG로 저장" onClick={previewCapture.save}>프레임 저장</button>}
             {!liveTrack && <select className="preview-rate" aria-label="미리보기 재생 속도" title="미리보기 재생 속도"
               value={previewRate} onChange={e => setPreviewRate(Number(e.target.value))}>
               {previewRates.map(rate => <option key={rate} value={rate}>{rate}×</option>)}
@@ -598,9 +630,9 @@ export function Stage({ sharedLibrary, onPlaceShared, editPoints, onEditPoint, i
           </header>
           <div className="monitor-body">
             {liveTrack ? <RecordingMonitor track={liveTrack} /> : mode === "source" && source ? (
-              <SourcePreview key={source.id} asset={source} mediaDir={mediaDir} rate={previewRate} media={sourceMedia} />
+              <SourcePreview key={sourceUrl(mediaDir, source)} asset={source} mediaDir={mediaDir} rate={previewRate} media={sourceMedia} />
             ) : (
-              <div className="picture composite-picture" aria-label="편집본 미리보기"><div className="composite-frame">
+              <div className="picture composite-picture" aria-label="편집본 미리보기"><div className="composite-frame" ref={previewCapture.frame}>
                 {visual?.kind === "image" && current ? (
                   <TimelineImage url={sourceUrl(mediaDir, visual)} name={visual.name} frame={visualPlacement?.frame}
                     startMs={current.start} endMs={current.end} playing={playing} seekVersion={seekVersion.current} nextUrl={nextImageUrl} />
@@ -949,7 +981,7 @@ function SyncedAudio({ url, time, playing, rate, seekVersion, loop = false, volu
     if (ref.current) sync(ref.current);
   });
   if (failed) return <p className="preview-error">이 음성 소스를 재생할 수 없습니다.</p>;
-  return <audio ref={ref} src={url} loop={loop} onLoadedMetadata={event => sync(event.currentTarget)} onError={() => setFailed(true)} />;
+  return <audio key={url} ref={ref} src={url} loop={loop} onLoadedMetadata={event => sync(event.currentTarget)} onError={() => setFailed(true)} />;
 }
 
 function RecordingMonitor({ track }: {track: MediaStreamTrack}) {

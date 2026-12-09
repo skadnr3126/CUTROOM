@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Thumbnail } from "./Filmstrip";
-import { sourceUrl, timelineTime, videoDuration, type Asset } from "./project";
+import { mediaVersion, sourceUrl, timelineTime, videoDuration, type Asset } from "./project";
 
 export type BinMode = "grid" | "list";
 
@@ -10,7 +10,9 @@ export const BinThumbnail = memo(function BinThumbnail({ asset, mediaDir, mode, 
   const ref = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [width, setWidth] = useState(0);
-  const [measured, setMeasured] = useState<number | null>(null);
+  const version = mediaVersion(asset);
+  const [measurement, setMeasurement] = useState<{ version: string; ms: number | null }>();
+  const measured = measurement?.version === version ? measurement.ms : null;
   useEffect(() => {
     const el = ref.current!;
     const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting),
@@ -27,9 +29,9 @@ export const BinThumbnail = memo(function BinThumbnail({ asset, mediaDir, mode, 
   useEffect(() => {
     if (!visible || asset.kind !== "video" || asset.durationMs != null || measured != null) return;
     let active = true;
-    void videoDuration(mediaDir, asset).then(ms => { if (active) setMeasured(ms); });
+    void videoDuration(mediaDir, asset).then(ms => { if (active) setMeasurement({ version, ms }); });
     return () => { active = false; };
-  }, [asset, mediaDir, visible, measured]);
+  }, [asset, mediaDir, visible, measured, version]);
   const duration = asset.durationMs ?? measured;
   const count = mode === "grid" || (asset.kind === "video" && !duration) ? 1 : Math.max(2, Math.ceil(width / 85));
   const url = sourceUrl(mediaDir, asset);
@@ -41,7 +43,7 @@ export const BinThumbnail = memo(function BinThumbnail({ asset, mediaDir, mode, 
         return asset.kind === "video"
           ? catalog
             ? <span key={at + "-" + i}><video src={url + "#t=" + at / 1000} preload="metadata" muted playsInline /></span>
-            : <Thumbnail key={at + "-" + i} assetId={asset.id} atMs={at} fallbackUrl={url} />
+            : <Thumbnail key={at + "-" + i} asset={asset} atMs={at} fallbackUrl={url} />
           : <span key={i}><img src={url} alt="" draggable={false} /></span>;
       })}
     </span>}

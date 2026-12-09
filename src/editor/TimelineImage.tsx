@@ -71,7 +71,7 @@ export function TimelineImage({ url, name, frame, nextUrl, startMs, endMs, playi
   }, [shown?.image]);
 
   return <div className="preview-layer" style={frameStyle(shown?.frame)}>
-    <span ref={surface} />
+    <span ref={surface} data-preview-pending={shown?.image?.src !== url || undefined} />
     {shown && !shown.image && <p className="preview-error">이미지를 열 수 없습니다.</p>}
   </div>;
 }

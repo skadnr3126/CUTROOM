@@ -8,7 +8,7 @@
 .home-actions, .new-project footer { flex-wrap: wrap; }
 @media (max-width: 680px) {
   .home-projects li { flex-wrap: wrap; justify-content: flex-end; }
-  .home-projects .home-project { flex-basis: 100%; }
+  .home-projects .home-project { flex-basis: calc(100% - 34px); }
 }
 .home-actions .button, .new-project .button { min-height: 37px; padding-inline: 14px; }
 .home-content h2 { margin: 0 0 13px; font-size: 14px; font-weight: 600; color: var(--muted); }
@@ -25,6 +25,16 @@
 .home-project-info { display: grid; min-width: 0; gap: 6px; }
 .home-project-info strong { font-size: 17px; overflow-wrap: anywhere; }
 .home-project-info small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.home-project-info .project-group-name { color: #b5c6aa; }
+.group-project-check { flex: 0 0 auto; width: 16px; height: 16px; accent-color: var(--accent); }
+.home-groups { border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 28px; }
+.home-groups h2 { color: inherit; margin: 0 0 10px; }
+.group-actions, .group-form, .group-assignment { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.group-actions select, .group-form input, .new-project select { max-width: 100%; background: #171c18; color: inherit; padding: 6px 9px; border: 1px solid var(--line); border-radius: 5px; }
+.group-actions select { min-width: min(160px, 100%); max-width: min(320px, 100%); }
+.group-form { margin: 12px 0; font-size: 13px; }
+.group-assignment { margin-top: 12px; justify-content: space-between; font-size: 12px; color: var(--muted); }
+.new-project select { display: block; width: 100%; margin: 8px 0 20px; }
 .home-open { margin-left: auto; flex-shrink: 0; color: var(--muted); font-size: 13px; }
 .resume-project .home-open { color: var(--accent); }
 .home-folder { position: relative; flex: 0 0 30px; height: 21px; margin-top: 4px; border: 1.5px solid #a1b098; border-radius: 2px 4px 4px 4px; }

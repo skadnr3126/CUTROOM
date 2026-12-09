@@ -87,7 +87,7 @@ export function SourceBin({ library, folderControls, mediaDir, binAssets, source
   const shared = library.scope === "shared";
   return <section className="panel sources" id="source-pane" aria-labelledby="sources-title">
     <header className="panel-header"><h2 id="sources-title">소스 보관함</h2>
-      <button className="button compact" disabled={busy} onClick={shared ? () => void library.importFiles() : onImport}>＋ 가져오기</button>
+      <button className="button compact" disabled={busy || (shared && !library.group)} onClick={shared ? () => void library.importFiles() : onImport}>＋ 가져오기</button>
       <div className="segmented bin-modes" role="group" aria-label="소스 보관함 보기">
         {(["grid", "list"] as const).map(value => <button key={value} type="button"
           aria-label={value === "grid" ? "격자 보기" : "목록 보기"} title={value === "grid" ? "격자 보기" : "목록 보기"}
@@ -100,16 +100,17 @@ export function SourceBin({ library, folderControls, mediaDir, binAssets, source
     <nav className="library-switch" aria-label="소스 보관함 선택">
       <div className="segmented">
         <button aria-pressed={!shared} onClick={() => library.setScope("project")}>프로젝트 보관함</button>
-        <button aria-pressed={shared} onClick={() => library.setScope("shared")}>공용 보관함</button>
+        <button aria-pressed={shared} disabled={!library.group} onClick={() => library.setScope("shared")}>공용 보관함</button>
       </div>
+      {library.group && <span className="library-group" title={"공유 그룹 · " + library.group.name}>{library.group.name}</span>}
     </nav>
     <div hidden={shared && !captureActive}>{captureControls}</div>
-    {shared ? <SharedSourceList library={library} selected={source} mode={mode} busy={busy} hasScene={hasScene}
+    {shared ? <SharedSourceList key={library.group?.id} library={library} selected={source} mode={mode} busy={busy || !library.group} hasScene={hasScene}
       choose={onChooseSource} startDrag={onStartDrag} endDrag={onEndDrag} place={onLink} onMenu={onMenu}/> : <>
     {dragError && <div role="alert" className="folder-form">{dragError}
       <button className="text-button" onClick={() => setDragError("")}>닫기</button></div>}
     {moveIds && <DestinationPicker folders={folders} busy={busy} onChoose={id => void move(moveIds,id)} close={() => setMoveIds(null)}/>}
-    <BinFolders key={active ?? "root"} controls={folderControls} mode={mode} busy={busy} onMenu={onMenu} move={move}
+    <BinFolders key={JSON.stringify([active, library.group?.id])} controls={folderControls} mode={mode} busy={busy} onMenu={onMenu} move={move}
       selectedSources={selected} removeSources={ids => void remove(ids)}
       publishPicker={(folder, close) => <PublishFolderPicker key={folder.id} folder={folder} library={library} busy={busy} close={close}/>}
       selectSources={selectFiles} finishSelection={ids => {

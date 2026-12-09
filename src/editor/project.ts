@@ -6,6 +6,7 @@ import { readDropTree, type ExternalDrop } from "./dropTree";
 import { importDroppedMedia } from "./mediaDrop";
 
 export type SourceFolder = { id: string; parentId?: string | null; name: string };
+export type RecordingRange = { startMs: number; endMs: number };
 export type FolderEdit =
   | { type: "createFolder"; id: string; name: string; parentId: string | null }
   | { type: "moveFolder"; id: string; parentId: string | null }
@@ -14,6 +15,7 @@ export type FolderEdit =
   | { type: "moveSources"; ids: string[]; folderId: string | null };
 
 export type Asset = {
+  disk?: { key: string; size: number; modified: number };
   sharedSourceId?: string;
   sharedPath?: string;
   projectFile?: string;
@@ -90,7 +92,7 @@ export type CutRangeEdit =
   | { type: "cutClipRange"; disposition: CutDisposition; range: { clipId: string; startMs: number; endMs: number }; folderId?: string | null };
 export type ClipEdit = { type: "splitClip"; clipId: string; atMs: number } | CutRangeEdit;
 
-export type SharedPlacement = { type: "placeSharedSource"; sharedSourceId: string; sceneId: string; expected: number; atMs: number; track?: number; audioTarget?: "scene" | "bgm"; clipId: string };
+export type SharedPlacement = { type: "placeSharedSource"; groupId: string; sharedSourceId: string; sceneId: string; expected: number; atMs: number; track?: number; audioTarget?: "scene" | "bgm"; clipId: string };
 
 export type Edit =
   | SharedPlacement
@@ -119,11 +121,18 @@ export function withSharedPath(asset: Asset, sharedMediaDir?: string): Asset {
     : asset;
 }
 
+// A placement keeps its asset ID when a file is overwritten or atomically replaced.
+export function mediaVersion({ disk }: Pick<Asset, "disk">) {
+  return disk ? [disk.key, disk.size, disk.modified].join("-") : "";
+}
+
 export function sourceUrl(directory: string, asset: Asset) {
   const projectDir = directory.replace(/[\\/\\\\]media[\\/\\\\]?$/i, "");
   if (asset.missing) return convertFileSrc(projectDir + '/.cutroom-offline/' + asset.id);
   if (asset.sharedPath) return convertFileSrc(asset.sharedPath);
-  return convertFileSrc(asset.projectFile ? `${projectDir}/${asset.projectFile}` : `${directory}/${asset.id}.${asset.extension}`);
+  const url = convertFileSrc(asset.projectFile ? `${projectDir}/${asset.projectFile}` : `${directory}/${asset.id}.${asset.extension}`);
+  const version = mediaVersion(asset);
+  return version ? url + "?v=" + encodeURIComponent(version) : url;
 }
 
 export async function videoDuration(directory: string, asset: Asset): Promise<number | null> {
@@ -291,14 +300,13 @@ export function useProject() {
     return saved.assetId;
   }
 
-  async function saveRecording(id: string, folderId: string | null = null) {
-    // Stopping always releases the screen immediately, even during an editor operation.
+  async function saveRecording(id: string, ranges: RecordingRange[], folderId: string | null = null) {
     while (currentTask.current) await currentTask.current;
     const saved = await run("녹화 MP4 저장 중", () =>
-      invoke<{ view: View; assetId: string }>("finish_recording", { id, folderId }));
+      invoke<{ view: View; assetIds: string[] }>("finish_recording", { id, folderId, ranges }));
     if (!saved) return false;
     setView(saved.view);
-    setNotice({ text: "화면 녹화 MP4를 소스 보관함에 추가했습니다." });
+    setNotice({ text: `녹화 영상 ${saved.assetIds.length}개를 소스 보관함에 추가했습니다.` });
     return true;
   }
 

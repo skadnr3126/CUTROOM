@@ -1,4 +1,6 @@
 .library-switch { display: flex; align-items: center; gap: 4px; padding: 5px 7px; border-bottom: 1px solid var(--line); }
+.library-switch .segmented { flex: none; }
+.library-group { color: var(--muted); font-size: 11px; margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .shared-search { margin: 6px 7px 0; padding: 5px 7px; min-height: 28px; border: 1px solid var(--line); border-radius: 5px; background: #151b16; }
 .shared-entry-path { color: var(--muted); }
 .shared-guidelines { width: min(610px, 92vw); max-height: 85vh; padding: 20px; color: inherit; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }

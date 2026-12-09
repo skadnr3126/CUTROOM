@@ -1,6 +1,9 @@
 import { invoke as nativeInvoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 
-export type EditorSeek = { session: string; sceneId: string; atMs: number };
+export type EditorSeek = {
+  session: string; sceneId: string; atMs: number;
+  capture?: import("./usePreviewCapture").CaptureRequest;
+};
 
 export type ProjectSession = {
   id: string; session: string; path: string; legacy: boolean; draft: unknown; notice: string | null;

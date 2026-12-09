@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,5 +47,7 @@ if (process.platform === "win32") {
   }
   await copyFile(join(root, "WORKFLOW.md"), join(output, "WORKFLOW.md"));
   await copyFile(join(root, "../codex-workspace/AGENTS.md"), join(output, "AGENTS.md"));
+  await mkdir(join(output, "cutroom"), { recursive: true });
+  await copyFile(join(root, "../codex-workspace/cutroom/SKILL.md"), join(output, "cutroom/SKILL.md"));
   execFileSync(process.execPath, [join(root, "verify-guide.mjs")], { stdio: "inherit" });
 }

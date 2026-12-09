@@ -73,7 +73,8 @@ export function AssPreview({source, ms}: {source:string; ms:number}) {
   const error = cache.error || (plan?.source === source && plan.error);
   if(error)return <span role="alert" className="preview-error">{error}</span>;
   const url = current && cache.images.get(current.first);
-  if(!current || !url)return null;
+  if (plan?.source !== source || (current && !url)) return <span hidden data-preview-pending />;
+  if (!current || !url) return null;
   const cols = Math.min(5,current.count), rows = Math.ceil(current.count / cols);
   const i = current.count === 1 ? 0 : frame - current.first;
   return <div role="img" aria-label="ASS 자막 미리보기" style={{

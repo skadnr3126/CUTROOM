@@ -32,7 +32,9 @@ mod package;
 mod render;
 mod scene_tools;
 pub(crate) mod shared_library;
+pub(crate) mod shared_groups;
 pub(crate) mod shared_guidelines;
+pub(crate) mod shared_skills;
 mod source_work;
 mod insert_video;
 mod split_clip;
@@ -392,7 +394,7 @@ impl ProjectStore {
             let previous_order = (!project.bgm.is_empty() && !undoing).then(|| undo::order(project));
             match edit {
                 Edit::PlaceSharedSource(placement) => {
-                    inverse = placement.apply(project, &self.app_data)?;
+                    inverse = placement.apply(project, self)?;
                 }
                 Edit::InsertVideo { scene_id, expected, asset_id, at_ms, clip_id } => {
                     let asset = project.asset(asset_id)?;

@@ -92,8 +92,8 @@ fn sound(ff: &Path, file: &Path) -> Vec<i16> {
 
 #[test]
 #[ignore = "Requires CUTROOM_TEST_TOOLS with FFmpeg and FFprobe"]
-fn shared_video_exports_picture_and_sound_after_the_import_file_is_removed() {
-    use crate::project::{Edit, ProjectStore, shared_library};
+fn shared_video_exports_picture_and_sound_after_group_change_and_import_file_removal() {
+    use crate::project::{Edit, ProjectStore, shared_groups, shared_library};
     let dir = tempdir().unwrap();
     let ff = ffmpeg();
     let probe_name = format!("ffprobe{}", env::consts::EXE_SUFFIX);
@@ -116,7 +116,7 @@ fn shared_video_exports_picture_and_sound_after_the_import_file_is_removed() {
     let source_id = library.sources[0].id;
     let (project, _) = publisher.sync_media().unwrap();
     let folder = project.folders.iter().find(|f| f.name == "촬영").unwrap();
-    let published = shared_library::publish_folder(&publisher, folder.id, None).unwrap();
+    let published = shared_library::publish_folder(&publisher, folder.id, None, None).unwrap();
     let intro = published
         .folders
         .iter()
@@ -142,6 +142,9 @@ fn shared_video_exports_picture_and_sound_after_the_import_file_is_removed() {
         )
         .unwrap();
 
+    let next_group = shared_groups::create(dir.path(), "쇼츠".into()).unwrap();
+    shared_groups::assign(dir.path(), &[store.id], next_group.id).unwrap();
+    assert!(shared_library::list(dir.path(), next_group.id).unwrap().sources.is_empty());
     let reopened = store.sync_media().unwrap().0;
     assert_eq!(fs::read_dir(store.media_dir()).unwrap().count(), 0);
     let output = dir.path().join("finished.mp4");

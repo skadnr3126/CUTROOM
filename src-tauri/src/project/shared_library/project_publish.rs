@@ -1,6 +1,7 @@
-use super::{Inventory, import_tree};
+use super::{Inventory, catalog, import_tree};
 use crate::project::{
     ProjectStore, drop_tree::DropFolder, folders::SourceFolder, media_tree, model::Project,
+    shared_groups,
 };
 use std::{collections::HashMap, path::Path};
 use uuid::Uuid;
@@ -17,16 +18,28 @@ pub(in crate::project) fn publish_into(
     store: &ProjectStore,
     ids: &[Uuid],
     destination: Option<Uuid>,
+    expected_group_id: Option<Uuid>,
 ) -> Result<Inventory, String> {
-    publish(store, Selection::Sources(ids), destination)
+    publish(
+        store,
+        Selection::Sources(ids),
+        destination,
+        expected_group_id,
+    )
 }
 
 pub(in crate::project) fn publish_folder(
     store: &ProjectStore,
     folder_id: Uuid,
     destination: Option<Uuid>,
+    expected_group_id: Option<Uuid>,
 ) -> Result<Inventory, String> {
-    publish(store, Selection::Folder(folder_id), destination)
+    publish(
+        store,
+        Selection::Folder(folder_id),
+        destination,
+        expected_group_id,
+    )
 }
 
 // Project folder IDs locate the selection. Drop indexes describe paths relative to the shared destination.
@@ -68,9 +81,11 @@ fn publish(
     store: &ProjectStore,
     selection: Selection<'_>,
     destination: Option<Uuid>,
+    expected_group_id: Option<Uuid>,
 ) -> Result<Inventory, String> {
     // Hold the same lock as edits until the importer has read all selected files.
     let _lock = store.lock_project()?;
+    let group = shared_groups::resolve(&store.app_data, store.id, expected_group_id)?;
     let project = store.load()?;
     let directory = store.directory();
     media_tree::recover(&directory, project.media_transaction)?;
@@ -96,8 +111,8 @@ fn publish(
     };
     let mut files = Vec::with_capacity(assets.len());
     for (asset, parent) in assets {
-        let path = if asset.shared_source_id.is_some() {
-            asset.path_in(&store.media_dir())
+        let path = if let Some(id) = asset.shared_source_id {
+            catalog::source(&store.app_data, group.id, id)?.path_in(&store.media_dir())
         } else {
             media_tree::checked(&directory, &asset.project_relative_file())?
         };
@@ -122,5 +137,5 @@ fn publish(
         .iter()
         .map(|(path, name, parent)| (path.as_path(), name.as_str(), *parent))
         .collect::<Vec<_>>();
-    import_tree(&store.app_data, destination, &folders, &inputs)
+    import_tree(&store.app_data, group.id, destination, &folders, &inputs)
 }

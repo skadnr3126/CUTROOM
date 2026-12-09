@@ -126,7 +126,7 @@ export function TimelineOverview({ rulerMarks, sections, assets, bgm, onBgmChang
                       select(id,entry.start+Math.min(endOf(clip)-1,begin+Math.floor(offset))); setPicker(null);
                     }}>
                     {asset.kind === "image" ? <img src={sourceUrl(mediaDir,asset)} alt="" draggable={false}/> :
-                      <Filmstrip assetId={asset.id} inMs={bounds.inMs} outMs={bounds.outMs} pixelsPerMs={pixelsPerMs}
+                      <Filmstrip asset={asset} inMs={bounds.inMs} outMs={bounds.outMs} pixelsPerMs={pixelsPerMs}
                         visibleFrom={viewport.left-filmLeft} visibleTo={viewport.right-filmLeft}/>}
                   </button>;
                 })}

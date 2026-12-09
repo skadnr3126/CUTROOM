@@ -1,3 +1,4 @@
+import { mediaVersion, type Asset } from "./project";
 import { invoke } from "./projectSession";
 import { memo, useEffect, useState } from "react";
 
@@ -23,8 +24,15 @@ function pump() {
   }
 }
 
-export function Thumbnail({ assetId, atMs, width, fallbackUrl }: { assetId: string; atMs: number; width?: number; fallbackUrl?: string }) {
-  const key = assetId + ":" + atMs;
+export function Thumbnail({ asset, atMs, width, fallbackUrl }: { asset: Asset; atMs: number; width?: number; fallbackUrl?: string }) {
+  const assetId = asset.id;
+  const key = [assetId, mediaVersion(asset), atMs].join(":");
+  return <Frame key={key} cacheKey={key} assetId={assetId} atMs={atMs} width={width} fallbackUrl={fallbackUrl} />;
+}
+
+function Frame({ cacheKey: key, assetId, atMs, width, fallbackUrl }: {
+  cacheKey: string; assetId: string; atMs: number; width?: number; fallbackUrl?: string;
+}) {
   const [url, setUrl] = useState(() => frames.get(key));
   useEffect(() => {
     const cached = frames.get(key);
@@ -49,11 +57,11 @@ export function Thumbnail({ assetId, atMs, width, fallbackUrl }: { assetId: stri
 }
 
 type Props = {
-  assetId: string; inMs: number; outMs: number; pixelsPerMs: number;
+  asset: Asset; inMs: number; outMs: number; pixelsPerMs: number;
   visibleFrom: number; visibleTo: number;
 };
 
-export const Filmstrip = memo(function Filmstrip({ assetId, inMs, outMs, pixelsPerMs, visibleFrom, visibleTo }: Props) {
+export const Filmstrip = memo(function Filmstrip({ asset, inMs, outMs, pixelsPerMs, visibleFrom, visibleTo }: Props) {
   // Keep the tile grid anchored to source time while the edit boundaries move.
   const step = Math.max(1, Math.round(72 / pixelsPerMs));
   const from = Math.max(inMs, inMs + visibleFrom / pixelsPerMs - step);
@@ -65,7 +73,7 @@ export const Filmstrip = memo(function Filmstrip({ assetId, inMs, outMs, pixelsP
     const start = Math.max(inMs, time);
     const end = Math.min(outMs, time + step);
     const atMs = Math.floor((start + end) / 2);
-    tiles.push(<Thumbnail key={assetId + ":" + atMs} assetId={assetId} atMs={atMs} width={(end - start) * pixelsPerMs} />);
+    tiles.push(<Thumbnail key={atMs} asset={asset} atMs={atMs} width={(end - start) * pixelsPerMs} />);
   }
   return <span className="filmstrip" aria-hidden="true" style={{ left: Math.max(0, first - inMs) * pixelsPerMs }}>{tiles}</span>;
 });

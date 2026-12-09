@@ -62,7 +62,7 @@ export function VisualTrack({ track, fresh, clips, selected, sceneId, scale, vie
           onDragEnd={() => onClipDrag(null)}
           onClick={e => select(c, c.startMs + (video ? range.offsetMs : 0) + (e.detail ? Math.min(c.durationMs - 1, Math.max(0, Math.round((e.clientX - e.currentTarget.getBoundingClientRect().left) / scale))) : 0))}
           onKeyDown={e => { if (e.key === "Delete" && !busy && !e.repeat) { e.preventDefault(); remove(c); } }}>
-          {video ? <Filmstrip assetId={asset.id} inMs={range.inMs} outMs={range.outMs} pixelsPerMs={scale}
+          {video ? <Filmstrip asset={asset} inMs={range.inMs} outMs={range.outMs} pixelsPerMs={scale}
             visibleFrom={viewport.left - left} visibleTo={viewport.right - left} /> :
             <img className="still-clip" src={sourceUrl(mediaDir, asset)} alt="" draggable={false} />}
           <span className="filmstrip-name">{asset.name}</span>

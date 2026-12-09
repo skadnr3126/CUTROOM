@@ -1,7 +1,9 @@
 use super::super::{
+    ProjectStore,
     bgm::{Anchor, Clip},
     insert_video,
     model::{Asset, Kind, Overlay, Placement as MediaPlacement, Project},
+    shared_groups,
     undo::Inverse,
 };
 use super::catalog;
@@ -16,28 +18,26 @@ pub(crate) enum AudioTarget {
     Bgm,
 }
 
-fn bind(project: &mut Project, data: &Path, id: Uuid) -> Result<Asset, String> {
+fn bind(project: &mut Project, data: &Path, group_id: Uuid, id: Uuid) -> Result<Asset, String> {
+    let mut shared = catalog::source(data, group_id, id)?;
     if let Some(asset) = project
         .assets
         .iter_mut()
         .find(|a| a.shared_source_id == Some(id))
     {
-        if !asset.expected_path(&super::media_dir(data)).is_file() {
-            return Err("공용 원본 파일을 찾을 수 없습니다.".into());
-        }
         asset.missing = false;
         asset.removed_from_bin = false;
         return Ok(asset.clone());
     }
-    let mut asset = catalog::source(data, id)?;
-    asset.id = Uuid::new_v4();
-    project.assets.push(asset.clone());
-    Ok(asset)
+    shared.id = Uuid::new_v4();
+    project.assets.push(shared.clone());
+    Ok(shared)
 }
 
 #[derive(Copy, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Placement {
+    pub(crate) group_id: Option<Uuid>,
     pub(crate) shared_source_id: Uuid,
     pub(crate) scene_id: Uuid,
     pub(crate) expected: u32,
@@ -104,7 +104,7 @@ impl Placement {
     pub(in crate::project) fn apply(
         self,
         project: &mut Project,
-        data: &Path,
+        store: &ProjectStore,
     ) -> Result<Option<Inverse>, String> {
         let index = project.scene_index(self.scene_id)?;
         let scene = &project.scenes[index];
@@ -125,7 +125,8 @@ impl Placement {
                 "이미 사용 중인 클립 ID입니다. 타임라인에서 배치 여부를 확인해 주세요.".into(),
             );
         }
-        let asset = bind(project, data, self.shared_source_id)?;
+        let group = shared_groups::resolve(&store.app_data, store.id, self.group_id)?;
+        let asset = bind(project, &store.app_data, group.id, self.shared_source_id)?;
         let before = project.scenes[index].settings.clone();
         let mut settings = before.clone();
         match asset.kind {

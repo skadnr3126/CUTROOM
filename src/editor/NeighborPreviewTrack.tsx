@@ -37,7 +37,7 @@ export function NeighborPreviewTrack({ side, section, start, end, time, scale, a
         if (to <= from) return null;
         const left = (from - start) * scale;
         return <span key={piece.scene.id} className="neighbor-piece" style={{ left, width: (to - from) * scale }}>
-          {asset.kind === "video" ? <Filmstrip assetId={asset.id} inMs={range.inMs + from - origin}
+          {asset.kind === "video" ? <Filmstrip asset={asset} inMs={range.inMs + from - origin}
             outMs={range.inMs + to - origin} pixelsPerMs={scale}
             visibleFrom={viewport.left - left} visibleTo={viewport.right - left} /> :
             <img className="still-clip" src={sourceUrl(mediaDir, asset)} alt="" />}

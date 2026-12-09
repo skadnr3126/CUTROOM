@@ -103,5 +103,5 @@ pub(super) fn sources(
             "kind":asset.kind, "durationMs":asset.duration_ms, "hasAudio":asset.has_audio, "missing":asset.missing
         }));
     }
-    Ok(json!({"folderId":scope_id,"folderPath":scope_path,"folders":folders,"sources":sources}))
+    Ok(json!({"groupId":inventory.group_id,"folderId":scope_id,"folderPath":scope_path,"folders":folders,"sources":sources}))
 }

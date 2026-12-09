@@ -5,6 +5,9 @@ import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
 import { captureError, startScreenRecording } from "./screenRecording";
 import { useRecordingRegionPicker } from "./RecordingRegionPicker";
 import { recordingFormat, type RecordingAudioMode } from "./recordingFormat";
+import { RecordingTrimDialog } from "./RecordingTrimDialog";
+import type { RecordingRange } from "./project";
+import { useCutroomEvent } from "./useCutroomEvent";
 
 type Props = {
   onActivity: (active:boolean) => void;
@@ -12,12 +15,15 @@ type Props = {
   ffmpegAvailable: boolean;
   onCapture: () => void;
   onPreview: (track: MediaStreamTrack | null) => void;
-  onSave: (id: string) => Promise<boolean>;
+  onSave: (id: string, ranges: RecordingRange[]) => Promise<boolean>;
+  saveError?: string;
 };
-type Phase = "idle" | "choosing" | "recording" | "saving" | "failed";
+type Phase = "idle" | "choosing" | "recording" | "preparing" | "review" | "saving" | "failed";
+type Preview = { id: string; path: string; durationMs: number };
+type SaveProgress = { id: string; current: number; total: number };
 const shortcut = "Ctrl+Shift+F9";
 
-export function CaptureControls({ onActivity, busy, ffmpegAvailable, onCapture, onPreview, onSave }: Props) {
+export function CaptureControls({ onActivity, busy, ffmpegAvailable, onCapture, onPreview, onSave, saveError }: Props) {
   const [options, setOptions] = useState(false);
   const [regionMode, setRegionMode] = useState(false);
   const region = useRecordingRegionPicker();
@@ -25,14 +31,57 @@ export function CaptureControls({ onActivity, busy, ffmpegAvailable, onCapture, 
   const [microphone, setMicrophone] = useState(false);
   const [audioMode, setAudioMode] = useState<RecordingAudioMode>(() => recordingFormat("pcm") ? "pcm" : "compressed");
   const [phase, setPhase] = useState<Phase>("idle");
-  useEffect(() => { onActivity(phase !== "idle" && (phase !== "failed" || !!unsaved.current)); }, [phase, onActivity]);
+  useEffect(() => { onActivity(phase !== "idle"); }, [phase, onActivity]);
   const [hint, setHint] = useState("");
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [reviewError, setReviewError] = useState("");
+  const [progress, setProgress] = useState<SaveProgress>();
+  const processing = useRef(false);
   const [seconds, setSeconds] = useState(0);
   const [hotkey, setHotkey] = useState(false);
   const stopCapture = useRef<(() => void) | null>(null);
   const unsaved = useRef<string | null>(null);
   const started = useRef(0);
   const session = useRef<AbortController | null>(null);
+
+  function clearPending() {
+    unsaved.current = null;
+    setProgress(undefined);
+    setPreview(null);
+    setReviewError("");
+    setHint("");
+    setPhase("idle");
+  }
+
+  useCutroomEvent<SaveProgress>("cutroom-recording-progress", value => {
+    if (unsaved.current !== value.id) return;
+    setReviewError("");
+    setProgress(value);
+  });
+
+  useCutroomEvent<{ id: string; error: string }>("cutroom-recording-save-failed", value => {
+    if (unsaved.current !== value.id) return;
+    setProgress(undefined);
+    setReviewError(value.error);
+  });
+
+  useCutroomEvent<string>("cutroom-recording-saved", id => {
+    if (unsaved.current === id) {
+      clearPending();
+      setHint(progress ? `녹화 영상 ${progress.total}개를 소스 보관함에 저장했습니다.` : "녹화본을 소스 보관함에 저장했습니다.");
+    }
+  });
+
+  useEffect(() => {
+    let active = true;
+    void invoke<Preview | null>("pending_recording").then(value => {
+      if (!active || !value || unsaved.current || session.current) return;
+      unsaved.current = value.id;
+      setPreview(value);
+      setPhase("review");
+    }).catch(error => { if (active) setHint(captureError(error)); });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     const release = () => session.current?.abort();
@@ -45,7 +94,7 @@ export function CaptureControls({ onActivity, busy, ffmpegAvailable, onCapture, 
     onPreview(null);
     stopCapture.current();
     stopCapture.current = null;
-    setPhase("saving");
+    setPhase("preparing");
     setHint("");
   }
 
@@ -63,23 +112,64 @@ export function CaptureControls({ onActivity, busy, ffmpegAvailable, onCapture, 
   }, [phase]);
 
   useEffect(() => {
-    if (phase === "idle" || phase === "failed") return;
+    if (phase === "idle") return;
     const listener = getCurrentWindow().onCloseRequested(event => {
       event.preventDefault();
       if (stopCapture.current) stop();
       else if (phase === "choosing") session.current?.abort();
+      else if (phase === "review" || phase === "failed") setHint("녹화본을 저장하거나 버린 뒤 창을 닫아 주세요.");
     });
     return () => { void listener.then(remove => remove()).catch(() => {}); };
   }, [phase]);
 
-  async function save(id: string) {
+  async function prepare(id: string) {
+    if (processing.current) return;
+    processing.current = true;
     unsaved.current = id;
+    setPhase("preparing");
+    setReviewError("");
+    try {
+      const value = await invoke<Preview>("prepare_recording", { id });
+      if (unsaved.current !== id) return;
+      setPreview(value);
+      setPhase("review");
+    } catch (error) {
+      setReviewError(captureError(error));
+      setPhase("failed");
+    } finally { processing.current = false; }
+  }
+
+  async function save(ranges: RecordingRange[]) {
+    if (!preview || processing.current || progress) return;
+    processing.current = true;
     setPhase("saving");
-    setHint("");
-    if (await onSave(id)) {
-      unsaved.current = null;
-      setPhase("idle");
-    } else setPhase("failed");
+    setReviewError("");
+    try {
+      const saved = await onSave(preview.id, ranges);
+      if (unsaved.current !== preview.id) return;
+      if (saved) clearPending();
+      else {
+        setPhase("review");
+        setReviewError("저장에 실패했습니다. 구간을 확인한 뒤 다시 시도해 주세요.");
+      }
+    } catch (error) {
+      if (unsaved.current === preview.id) {
+        setPhase("review");
+        setReviewError(captureError(error));
+      }
+    } finally { processing.current = false; }
+  }
+
+  async function discard() {
+    const id = unsaved.current;
+    if (!id || processing.current || progress) return;
+    processing.current = true;
+    try {
+      if (!(await window.confirm("저장하지 않은 녹화본을 버릴까요?")) || unsaved.current !== id) return;
+      await invoke("discard_recording", { id });
+      clearPending();
+    } catch (error) { setReviewError(captureError(error)); }
+    finally { processing.current = false; }
   }
 
   async function start() {
@@ -95,7 +185,10 @@ export function CaptureControls({ onActivity, busy, ffmpegAvailable, onCapture, 
         onPreview(null);
         session.current = null;
         stopCapture.current = null;
-        if ("id" in result) void save(result.id).then(() => { if (result.notice) setHint(result.notice); });
+        if ("id" in result) {
+          setHint(result.notice ?? "");
+          void prepare(result.id);
+        }
         else { setHint(result.error); setPhase("idle"); }
       });
       onPreview(capture.previewTrack);
@@ -118,16 +211,12 @@ export function CaptureControls({ onActivity, busy, ffmpegAvailable, onCapture, 
       </button>}
       {phase === "recording" && hotkey && <small>{shortcut}</small>}
       {phase === "choosing" && <small role="status">녹화 대상 선택 중…</small>}
+      {phase === "preparing" && <small role="status">녹화본 미리보기 준비 중…</small>}
       {phase === "saving" && <small role="status">MP4 저장 중…</small>}
       {phase === "failed" && <>
-        <button className="button compact" disabled={busy} onClick={() => { if (unsaved.current) void save(unsaved.current); }}>저장 다시 시도</button>
-        <button className="button compact" onClick={async () => {
-          if (!window.confirm("저장하지 못한 녹화본을 삭제할까요?")) return;
-          try {
-            await invoke("discard_recording", { id: unsaved.current });
-            unsaved.current = null; setPhase("idle"); setHint("");
-          } catch (error) { setHint(captureError(error)); }
-        }}>녹화본 삭제</button>
+        <small role="alert">{reviewError}</small>
+        <button className="button compact" disabled={busy} onClick={() => { if (unsaved.current) void prepare(unsaved.current); }}>미리보기 다시 시도</button>
+        <button className="button compact" onClick={() => void discard()}>녹화본 버리기</button>
       </>}
     </div>
     {options && phase === "idle" && <div className="capture-actions">
@@ -144,7 +233,10 @@ export function CaptureControls({ onActivity, busy, ffmpegAvailable, onCapture, 
       </select></label>}
       <button className="button compact primary" disabled={busy} onClick={() => void start()}>녹화 시작</button>
     </div>}
-    {hint && <small role="status">{hint}</small>}
+    {hint && !preview && <small role="status">{hint}</small>}
+    {preview && <RecordingTrimDialog key={preview.id} path={preview.path} durationMs={preview.durationMs}
+      saving={phase === "saving" || !!progress} progress={progress} notice={hint} error={reviewError ? saveError || reviewError : ""}
+      onSave={save} onDiscard={discard} />}
     {region.picker}
   </div>;
 }

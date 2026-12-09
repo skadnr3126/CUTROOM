@@ -2,6 +2,7 @@ use super::super::{
     drop_tree::{self, DropFolder},
     files,
     model::{Asset, Kind},
+    shared_groups,
 };
 use super::{
     hierarchy::{Folder, FolderEntry, Hierarchy, Organize, TreeImport},
@@ -40,18 +41,25 @@ enum StoredCatalog {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Inventory {
+    pub(crate) group_id: Uuid,
     pub(crate) media_dir: PathBuf,
     pub(crate) sources: Vec<Asset>,
     pub(crate) folders: Vec<Folder>,
     pub(crate) entries: Vec<FolderEntry>,
 }
 
-fn catalog_path(data: &Path) -> PathBuf {
-    data.join("shared-library").join("catalog.json")
+fn catalog_path(data: &Path, group_id: Uuid) -> PathBuf {
+    shared_groups::storage_dir(data, group_id).join("shared-library/catalog.json")
 }
 
-fn load(data: &Path) -> Result<Catalog, String> {
-    let bytes = match fs::read(catalog_path(data)) {
+fn save(data: &Path, group_id: Uuid, catalog: &Catalog) -> Result<(), String> {
+    let path = catalog_path(data, group_id);
+    fs::create_dir_all(path.parent().expect("catalog directory")).map_err(|e| e.to_string())?;
+    files::atomic_json(&path, catalog)
+}
+
+fn load(data: &Path, group_id: Uuid) -> Result<Catalog, String> {
+    let bytes = match fs::read(catalog_path(data, group_id)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Catalog::default()),
         Err(e) => return Err(format!("공용 소스 목록을 열 수 없습니다. {e}")),
@@ -73,6 +81,7 @@ fn load(data: &Path) -> Result<Catalog, String> {
 }
 
 fn catalog_lock(data: &Path) -> Result<fs::File, String> {
+    // All group catalogs publish into one immutable media directory.
     let library = data.join("shared-library");
     fs::create_dir_all(&library).map_err(|e| e.to_string())?;
     let lock = fs::OpenOptions::new()
@@ -97,12 +106,12 @@ fn resolve_entry(root: &Path, entry: Entry) -> Result<Asset, String> {
     Ok(asset)
 }
 
-pub(super) fn source(data: &Path, id: Uuid) -> Result<Asset, String> {
-    let entry = load(data)?
+pub(in super::super) fn source(data: &Path, group_id: Uuid, id: Uuid) -> Result<Asset, String> {
+    let entry = load(data, group_id)?
         .sources
         .into_iter()
         .find(|e| e.asset.id == id)
-        .ok_or("공용 소스를 찾을 수 없습니다.")?;
+        .ok_or("현재 공유 그룹의 보관함에서 소스를 찾을 수 없습니다.")?;
     let asset = resolve_entry(&media_dir(data), entry)?;
     if asset.missing {
         return Err("공용 원본 파일을 찾을 수 없습니다.".into());
@@ -110,7 +119,7 @@ pub(super) fn source(data: &Path, id: Uuid) -> Result<Asset, String> {
     Ok(asset)
 }
 
-fn inventory(data: &Path, catalog: Catalog) -> Result<Inventory, String> {
+fn inventory(data: &Path, group_id: Uuid, catalog: Catalog) -> Result<Inventory, String> {
     let root = media_dir(data);
     let sources = catalog
         .sources
@@ -118,6 +127,7 @@ fn inventory(data: &Path, catalog: Catalog) -> Result<Inventory, String> {
         .map(|entry| resolve_entry(&root, entry))
         .collect::<Result<_, _>>()?;
     Ok(Inventory {
+        group_id,
         media_dir: root,
         sources,
         folders: catalog.hierarchy.folders,
@@ -125,17 +135,21 @@ fn inventory(data: &Path, catalog: Catalog) -> Result<Inventory, String> {
     })
 }
 
-pub(in super::super) fn list(data: &Path) -> Result<Inventory, String> {
-    inventory(data, load(data)?)
+pub(in super::super) fn list(data: &Path, group_id: Uuid) -> Result<Inventory, String> {
+    inventory(data, group_id, load(data, group_id)?)
 }
 
-pub(in super::super) fn organize(data: &Path, action: Organize) -> Result<Inventory, String> {
+pub(in super::super) fn organize(
+    data: &Path,
+    group_id: Uuid,
+    action: Organize,
+) -> Result<Inventory, String> {
     let lock = catalog_lock(data)?;
-    let mut catalog = load(data)?;
+    let mut catalog = load(data, group_id)?;
     catalog.hierarchy.apply(action)?;
-    files::atomic_json(&catalog_path(data), &catalog)?;
+    save(data, group_id, &catalog)?;
     drop(lock);
-    inventory(data, catalog)
+    inventory(data, group_id, catalog)
 }
 
 struct Pending {
@@ -171,6 +185,7 @@ fn prepare(path: &Path, name: &str, dir: &Path, probe: Option<&Path>) -> Result<
 
 pub(in super::super) fn import_tree(
     data: &Path,
+    group_id: Uuid,
     destination: Option<Uuid>,
     folders: &[DropFolder],
     inputs: &[(&Path, &str, Option<usize>)],
@@ -196,7 +211,7 @@ pub(in super::super) fn import_tree(
         .collect::<Result<Vec<_>, _>>()?;
 
     let lock = catalog_lock(data)?;
-    let mut catalog = load(data)?;
+    let mut catalog = load(data, group_id)?;
     catalog.hierarchy.require_folder(destination)?;
     let old_sizes = (
         catalog.hierarchy.folders.len(),
@@ -247,8 +262,8 @@ pub(in super::super) fn import_tree(
             catalog.sources.len(),
         )
     {
-        files::atomic_json(&catalog_path(data), &catalog)?;
+        save(data, group_id, &catalog)?;
     }
     drop(lock);
-    inventory(data, catalog)
+    inventory(data, group_id, catalog)
 }

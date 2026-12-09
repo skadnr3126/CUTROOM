@@ -2,6 +2,85 @@ use super::*;
 use crate::project::Edit;
 
 #[test]
+fn groups_survive_reopen_and_batch_reassignment_without_editing_project_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let library = Library::open(data.clone()).unwrap();
+    let legacy = library.current().unwrap();
+    let view = library.group_view().unwrap();
+    assert_eq!(view.groups[0].name, "기본 그룹");
+    assert_eq!(view.memberships[&legacy.id], Uuid::nil());
+    let view = library.create_group("  쇼츠  ".into()).unwrap();
+    let group = view.groups.iter().find(|g| g.name == "쇼츠").unwrap().id;
+    assert!(library.create_group("쇼츠".into()).is_err());
+    assert!(library.rename_group(group, "기본 그룹".into()).is_err());
+    assert!(
+        library
+            .activate_project(
+                tmp.path().into(),
+                legacy.session,
+                Registration::Create {
+                    name: "잘못된 그룹",
+                    group_id: Some(Uuid::new_v4())
+                },
+                |_| Ok(())
+            )
+            .is_err()
+    );
+    assert!(!tmp.path().join("잘못된 그룹").exists());
+    let project = library
+        .activate_project(
+            tmp.path().into(),
+            legacy.session,
+            Registration::Create {
+                name: "영상",
+                group_id: Some(group),
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    let file = project.directory().join("project.json");
+    let before = fs::read(&file).unwrap();
+    assert_eq!(
+        shared_groups::for_project(&data, project.id).unwrap().id,
+        group
+    );
+    assert!(
+        library
+            .assign_group(&[legacy.id, Uuid::new_v4()], group)
+            .is_err()
+    );
+    assert_eq!(
+        library.group_view().unwrap().memberships[&legacy.id],
+        Uuid::nil()
+    );
+    let view = library
+        .assign_group(&[legacy.id, project.id], group)
+        .unwrap();
+    assert!(view.memberships.values().all(|&id| id == group));
+    library.rename_group(group, "짧은 영상".into()).unwrap();
+    library.forget(project.id, project.session).unwrap();
+    let restarted = Library::open(data.clone()).unwrap();
+    let reopened = restarted
+        .activate(
+            project.directory(),
+            restarted.current().unwrap().session,
+            None,
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(project.id, reopened.id);
+    assert_eq!(
+        shared_groups::for_project(&data, reopened.id).unwrap().name,
+        "짧은 영상"
+    );
+    let view = restarted.assign_group(&[reopened.id], Uuid::nil()).unwrap();
+    assert_eq!(view.memberships[&reopened.id], Uuid::nil());
+    assert_eq!(view.memberships[&legacy.id], group);
+    assert_eq!(fs::read(file).unwrap(), before);
+}
+
+#[test]
 fn removing_recent_entries_preserves_project_files_and_reopening_restores_id() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("app");

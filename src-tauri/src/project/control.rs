@@ -13,7 +13,9 @@ use uuid::Uuid;
 
 #[cfg(test)]
 mod tests;
+mod asset;
 pub(crate) mod shared;
+pub(crate) mod groups;
 
 #[derive(Deserialize)]
 #[serde(
@@ -56,6 +58,7 @@ pub(crate) enum Command {
     ListBinSources,
     PublishSharedSources {
         project_id: Uuid,
+        group_id: Option<Uuid>,
         asset_ids: Vec<Uuid>,
         dest_folder_id: Option<Uuid>,
     },
@@ -82,10 +85,12 @@ pub(crate) enum Command {
         project_id: Uuid,
         expected: bgm::Clip,
     },
-    GetSelection,
-    GetAsset {
-        asset_id: Uuid,
+    CapturePreview {
+        scene_id: Option<Uuid>,
+        at_ms: Option<u64>,
     },
+    GetSelection,
+    GetAsset(asset::Target),
     Scene {
         scene_id: Uuid,
     },
@@ -211,7 +216,7 @@ fn selection(app: &AppHandle, store: &ProjectStore) -> Result<Value, String> {
     Ok(value)
 }
 
-fn check_open_project(store: &ProjectStore, project_id: Uuid) -> Result<(), String> {
+pub(crate) fn check_open_project(store: &ProjectStore, project_id: Uuid) -> Result<(), String> {
     if store.id != project_id {
         return Err("열린 프로젝트가 바뀌었습니다. 타임라인을 다시 조회해 주세요.".into());
     }
@@ -288,9 +293,9 @@ pub(crate) fn execute(
             let _ = app.emit("cutroom-project-changed", ());
             return Ok(result);
         }
-        Command::PublishSharedSources { project_id, asset_ids, dest_folder_id } => {
+        Command::PublishSharedSources { project_id, group_id, asset_ids, dest_folder_id } => {
             check_open_project(store, project_id)?;
-            let result = super::shared_library::publish_into(store, &asset_ids, dest_folder_id)?;
+            let result = super::shared_library::publish_into(store, &asset_ids, dest_folder_id, group_id)?;
             let _ = app.emit("cutroom-shared-sources-changed", ());
             return shared::inventory(result);
         }
@@ -336,18 +341,14 @@ pub(crate) fn execute(
             let view = bgm::save_clip(store, &project, project_id, Some(&expected), None)?;
             (Some(view), None)
         }
-        Command::GetSelection => return selection(app, store),
-        Command::GetAsset { asset_id } => {
-            let asset = project.asset(asset_id)?;
-            let path = asset.path_in(&store.media_dir());
-            return Ok(
-                json!({"projectId":store.id,"assetId":asset.id,"sharedSourceId":asset.shared_source_id,"name":asset.name,"kind":asset.kind,
-                "durationMs":asset.duration_ms,"hasAudio":asset.has_audio,"available":path.is_file(),"path":path}),
-            );
+        Command::CapturePreview { scene_id, at_ms } => {
+            return super::capture::preview::request(app, store, &project, scene_id, at_ms);
         }
+        Command::GetSelection => return selection(app, store),
+        Command::GetAsset(target) => return target.read(store, &project),
         Command::Timeline => {
             return Ok(
-                json!({"projectId":store.id,"title":project.title,"mediaDirectory":store.media_dir(),"generatedVideoDirectory":store.media_dir(),"folders":project.folders,"scenes":project.scenes.iter().map(|s|
+                json!({"projectId":store.id,"title":project.title,"sharedGroup":super::shared_groups::for_project(&store.app_data, store.id)?,"mediaDirectory":store.media_dir(),"generatedVideoDirectory":store.media_dir(),"folders":project.folders,"scenes":project.scenes.iter().map(|s|
             json!({"id":s.id,"revision":s.revision,"name":s.settings.name,"durationMs":s.settings.duration_ms})).collect::<Vec<_>>()}),
             );
         }

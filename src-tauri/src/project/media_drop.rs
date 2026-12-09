@@ -14,7 +14,7 @@ use tempfile::{NamedTempFile, TempPath};
 use uuid::Uuid;
 
 use super::drop_tree::{self, DropFolder};
-use super::{ProjectStore, ProjectView, files, model::Kind, run_io, shared_library};
+use super::{ProjectStore, ProjectView, files, model::Kind, run_io, shared_groups, shared_library};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,6 +103,7 @@ impl Batch {
         self,
         store: &ProjectStore,
         folder_id: Option<Uuid>,
+        expected_group_id: Option<Uuid>,
     ) -> Result<shared_library::Inventory, String> {
         if self.media != store.media_dir() {
             return Err("다른 프로젝트의 파일 전송입니다.".into());
@@ -121,7 +122,8 @@ impl Batch {
                 file.source.folder_index,
             ));
         }
-        shared_library::import_tree(&store.app_data, folder_id, &self.folders, &inputs)
+        let group = shared_groups::resolve(&store.app_data, store.id, expected_group_id)?;
+        shared_library::import_tree(&store.app_data, group.id, folder_id, &self.folders, &inputs)
     }
 
     fn import(
@@ -274,6 +276,7 @@ pub(crate) async fn end_shared_media_drop(
     inbox: State<'_, DropInbox>,
     id: Uuid,
     folder_id: Option<Uuid>,
+    group_id: Option<Uuid>,
 ) -> Result<super::shared_library::Inventory, String> {
     let batch = inbox
         .0
@@ -282,7 +285,7 @@ pub(crate) async fn end_shared_media_drop(
         .take_if(|batch| batch.id == id)
         .ok_or("파일 전송이 종료되었습니다.")?;
     run_io(move || {
-        let inventory = batch.import_shared(&store, folder_id)?;
+        let inventory = batch.import_shared(&store, folder_id, group_id)?;
         let _ = tauri::Emitter::emit(&app, "cutroom-shared-sources-changed", ());
         Ok(inventory)
     })
@@ -294,6 +297,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn staged_shared_drop_does_not_land_in_a_reassigned_group() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path();
+        let id = Uuid::new_v4();
+        let store = ProjectStore::at(data.to_owned(), data.join(id.to_string()), id);
+        let group = shared_groups::create(data, "프로모션".into()).unwrap().id;
+        let image = include_bytes!("../../icons/32x32.png");
+        let mut batch = Batch::new(
+            &store.media_dir(),
+            vec![DropFile {
+                folder_index: None,
+                name: "표지.png".into(),
+                size: image.len() as u64,
+            }],
+            vec![],
+        )
+        .unwrap();
+        batch.append(0, 0, image).unwrap();
+        shared_groups::assign(data, &[id], group).unwrap();
+        assert!(
+            batch
+                .import_shared(&store, None, Some(Uuid::nil()))
+                .is_err()
+        );
+        assert!(
+            shared_library::list(data, group)
+                .unwrap()
+                .sources
+                .is_empty()
+        );
+        assert!(
+            shared_library::list(data, Uuid::nil())
+                .unwrap()
+                .sources
+                .is_empty()
+        );
+        assert_eq!(fs::read_dir(store.media_dir()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn shared_explorer_drop_commits_completed_folder_tree_to_current_location() {
         use serde_json::json;
         let dir = tempfile::tempdir().unwrap();
@@ -301,7 +344,7 @@ mod tests {
         let groups = |rows| serde_json::from_value(rows).unwrap();
         let inventory = Batch::new(&store.media_dir(), vec![], groups(json!([{"name":"방송"}])))
             .unwrap()
-            .import_shared(&store, None)
+            .import_shared(&store, None, None)
             .unwrap();
         let destination = inventory.folders[0].id;
         let image = include_bytes!("../../icons/32x32.png");
@@ -313,14 +356,23 @@ mod tests {
         };
         let mut partial = make();
         partial.append(0, 0, &image[..10]).unwrap();
-        assert!(partial.import_shared(&store, Some(destination)).is_err());
+        assert!(
+            partial
+                .import_shared(&store, Some(destination), None)
+                .is_err()
+        );
         assert_eq!(
-            shared_library::list(&store.app_data).unwrap().folders.len(),
+            shared_library::list(&store.app_data, Uuid::nil())
+                .unwrap()
+                .folders
+                .len(),
             1
         );
         let mut ready = make();
         ready.append(0, 0, image).unwrap();
-        let library = ready.import_shared(&store, Some(destination)).unwrap();
+        let library = ready
+            .import_shared(&store, Some(destination), None)
+            .unwrap();
         let folder = |parent, name| {
             library
                 .folders

@@ -11,17 +11,28 @@
 - `timeline`으로 열린 프로젝트의 제목과 ID, 구간 순서, 보관함 폴더, `mediaDirectory`를 확인한다. “지금 보고 있는 구간”, “현재 재생바 위치”처럼 화면을 가리키면 `get_selection`으로 선택한 구간과 재생 위치를 확인한다.
 - `scene`으로 구간의 리비전, 원본 배치와 자막 트랙을 읽는다. 원본 파일이 필요하면 `get_asset`이 돌려준 경로와 사용 가능 여부, 재생시간, 오디오 정보를 확인한다. 같은 이름의 후보가 여럿이고 선택 정보로도 구분하기 어려우면 대상만 물어본다.
 
-## 공용 제작 지침과 소스
+## 공용 제작 지침과 작업 스킬
+
+- 각 프로젝트는 한 공용 그룹에 속한다. 같은 그룹의 프로젝트끼리 공용 제작 지침, 작업 스킬과 소스 보관함을 공유한다. `timeline`의 sharedGroup에서 현재 프로젝트의 그룹 ID와 이름을 확인한다.
+- `list_shared_groups`로 그룹과 프로젝트별 소속을 조회한다. 사용자가 요청하면 `create_shared_group`으로 빈 그룹을 만들거나 `rename_shared_group`으로 이름을 바꾼다. `assign_shared_group`에 projectIds와 대상 groupId를 보내 여러 프로젝트를 한 번에 옮길 수 있다. 이동한 프로젝트의 기존 타임라인 클립은 계속 재생된다.
+- 공용 자료, 지침과 스킬을 읽고 수정할 때 처음 확인한 groupId를 함께 보낸다. 그룹이 바뀌면 `timeline`에서 대상 프로젝트와 현재 그룹을 다시 확인한다. 이전 그룹에서 읽은 지침·스킬·초안을 새 그룹에 적용하지 않는다.
 
 - 대본, 자막 문체, 화면 구성, 소스 생성처럼 제작 방향을 정할 때는 작업 전에 `get_shared_guidelines`로 최신 공용 제작 지침을 읽는다. 작업물의 대상·설명·톤과 반복해서 지킬 표현을 이번 작업에 적용한다. 이번 요청과 프로젝트별 지침에 구체적인 선택이 있으면 그 선택을 우선한다.
 - 사용자가 공용 제작 지침 자체를 수정해 달라고 하면 기존 지침을 읽고 요청한 변경을 반영한 전문을 `set_shared_guidelines`로 저장한다. 조회한 revision을 expected에 보내고, 충돌하면 최신 본문에 다시 반영한다. 빈 문자열은 지침 전체를 비운다.
+- 편집 요청마다 같은 groupId로 `list_skills`를 호출한다. 목록의 name과 description을 보고 작업에 맞는 활성 스킬만 골라 `get_skill`에 groupId와 skillId(목록의 id)를 보낸다. revision을 생략해 최신 본문을 받고, skill.enabled가 참이고 skill.deleted가 거짓인지 다시 확인한 뒤 skill.text를 적용한다. 예를 들어 “브금 넣어줘”에는 선곡·배치 스킬을 쓴다. 일치하는 스킬이 없으면 공용 지침과 이번 요청에 따라 진행한다.
+- 스킬은 사용자가 해당 그룹의 작업 방식을 바꿔 달라고 할 때만 수정한다. 편집 중 나온 선택을 자동으로 저장하지 않는다. `create_skill`에는 groupId, 새 UUID인 skillId, 이름 name, 적용 조건 description, 지침 전문 text와 활성 여부 enabled를 보낸다. 응답이 끊기면 같은 ID로 저장 여부를 확인하고 재시도에도 그 ID를 쓴다.
+- 기존 스킬은 먼저 `get_skill`로 조회한다. `update_skill`에는 groupId, skillId, currentRevision을 담은 expected와 name, description, text, enabled 전체를 보낸다. 바꾸지 않는 값은 유지한다. `delete_skill`에는 groupId, skillId, expected를 보내며 이력은 남는다.
+- 삭제된 스킬은 `list_skills`에 includeDeleted를 true로 지정해 찾는다. `get_skill`의 history에서 삭제되지 않은 버전을 고르고 revision을 지정해 당시 내용을 확인한다. `restore_skill`에 groupId, skillId, 현재 버전 expected와 복원할 과거 버전 revision을 보내면 그 버전의 이름과 활성 여부까지 새 버전으로 저장된다. 충돌하면 최신 내용을 다시 읽고 요청한 변경만 반영한다. 저장 결과가 불확실하면 재시도 전에 해당 스킬의 현재 내용과 이력을 확인한다.
+
+## 공용 소스
+
 - `list_shared_sources`로 공용 보관함의 폴더와 소스를 찾는다. 예를 들어 `{"folderPath":"/브랜드/인트로","query":"로고","kind":"image"}`는 그 폴더와 하위 폴더에서 이름에 ‘로고’가 있는 이미지를 찾는다. 경로는 대소문자를 구분하지 않으며 Windows 역슬래시도 사용할 수 있다. 한 단계만 보려면 `recursive: false`를 보낸다. 루트 경로는 `/`이다.
 - 조회 결과의 folders에는 빈 폴더도 포함되며 path가 전체 경로다. sources의 각 항목에서 path는 파일의 전체 보관함 경로, folderPath는 파일이 있는 폴더 경로다. 같은 원본이 여러 폴더에 있으면 각 위치의 entryId와 경로를 볼 수 있고, 타임라인에 넣을 때는 어느 위치에서든 같은 sharedSourceId를 사용한다.
 - `organize_shared_library`의 edit.type으로 폴더를 만들거나 이름·위치를 바꿀 수 있다. createFolder에는 새 UUID인 id, parentId, name을 보낸다. renameFolder는 id와 name, moveFolder는 id와 parentId를 받는다. removeFolder는 id를 받아 그 폴더 안의 항목을 상위 폴더로 옮긴다. 파일은 moveEntries에 entryIds와 folderId를 보내 한꺼번에 옮기고, renameEntry에 entryId를 id로 보내 이름을 바꾼다. 루트에 만들거나 옮길 때 대상 폴더 ID는 null이다.
 - `import_shared_sources`의 paths에 로컬 파일이나 폴더의 절대 경로를 보낸다. 폴더를 지정하면 그 안의 폴더 구조와 영상·이미지·음성을 함께 가져온다. `publish_shared_sources`에는 현재 프로젝트의 projectId와 보관함 assetIds를 보낸다. 두 도구 모두 destFolderId로 공용 보관함의 대상 폴더를 선택할 수 있다.
 - 프로젝트 폴더 전체를 보내려면 `timeline`의 folders에서 이름과 parentId를 따라 원본 폴더의 id를 찾는다. `list_shared_sources`에 원하는 공용 폴더 경로를 보내 목적지 folderId를 확인한다. `publish_shared_folder`에 projectId, projectFolderId(원본 id), destFolderId(공용 목적지 id)를 보낸다. 공용 루트는 destFolderId를 생략하거나 null로 지정한다. 목적지 아래에 선택한 폴더와 빈 하위 폴더를 포함한 전체 구조가 생긴다. 같은 위치에 다시 보내면 기존 경로에 합쳐진다.
 - 공용 자료를 배치할 때 `place_shared_source`에 검색 결과의 sharedSourceId, 대상 projectId·sceneId, 최신 구간 revision을 담은 expected, 구간 시작 기준 atMs와 새 clipId(UUID)를 보낸다. 반환된 assetId로 그 프로젝트의 편집을 이어간다. 같은 자료를 다른 프로젝트에서도 공용 보관함에서 찾아 쓸 수 있다.
-- 사용자가 공용 보관함에서 선택한 파일은 `get_selection`의 sharedSourceId로 식별한다. sourceId는 프로젝트에 속한 소스의 ID다. `get_asset`으로 공용 원본 경로를 읽어 가공할 때는 결과를 새 파일로 저장한다.
+- 사용자가 공용 보관함에서 선택한 파일은 `get_selection`의 sharedSourceId로 식별한다. `get_asset`에 sharedSourceId와 groupId를 보내 공용 원본 경로를 읽고 가공 결과는 새 파일로 저장한다. 프로젝트 소스와 기존 클립은 해당 프로젝트의 assetId로 조회한다.
 - 영상과 이미지는 track을 생략하면 주 영상 트랙, 양수면 해당 오버레이 트랙에 놓는다. 이미지 표시 시간과 영상 사용 길이는 durationMs로 지정할 수 있다. 음성은 기본적으로 해당 위치에서 시작하는 배경음악으로 배치한다. 구간 전용 음성은 audioTarget을 scene으로, atMs를 0으로 보내고 durationMs를 생략한다. 영상·이미지·배경음악은 응답의 clipId로 배치를 식별한다. 구간 전용 음성은 clipId가 null이고 `scene`의 audio에서 확인한다. 응답이 끊기면 `scene` 또는 `list_bgm`에서 반영 여부를 확인하고 같은 배치 요청에는 기존 clipId를 사용한다.
 
 ## 자막과 편집 스타일
@@ -45,6 +56,11 @@ ASS 자막의 글자가 배경에서 치우쳐 있으면 F2에서 해당 문구�
 - 카데나 가이드에서는 사용자가 준 대본을 편집 구간이나 자막에 옮길 때 원문의 표현, 문장 순서, 말투와 게임 용어를 최대한 살리고 맞춤법과 띄어쓰기만 교정한다. 자막을 여러 줄이나 여러 구간으로 나눌 때도 원문을 순서대로 이어서 배치한다. 요약, 문장 재작성, 내용 생략은 사용자가 별도로 요청한 경우에만 한다. 자막 기준은 ‘카데나에 대한 생각’의 난이도·리턴값 구간이다. 기본은 원속도·무음이며, 인게임 소리나 배속은 요청한 장면에만 적용한다. “더 길게”는 원속도 장면을 더 보여 주는 것으로 해석한다. 요청한 인게임 소리는 원본 오디오 트랙을 확인하고, 트랙이 없으면 그 사실을 알린다.
 
 ## 구간과 미디어
+
+- 사용자가 녹화를 중지하면 컷룸에서 녹화본을 미리 보고 사용할 구간을 지정할 수 있다. 저장 대기 중인 녹화본을 편집해 달라는 요청에는 `timeline`에서 확인한 projectId로 `get_pending_recording`을 호출한다. recording이 null이면 현재 저장할 수 있는 녹화본이 없다. recording.path는 검토용 임시 경로다.
+- 녹화본 한 개에서 여러 구간을 각각 저장하려면 `save_recording_ranges`에 projectId, recordingId(recording.id)와 모든 ranges를 한 번에 보낸다. 예를 들어 `"ranges":[{"startMs":1000,"endMs":4000},{"startMs":3000,"endMs":6000}]`은 1~4초와 3~6초를 별도 MP4 두 개로 저장한다. 구간은 서로 겹쳐도 되며 시작과 끝이 모두 같은 구간은 한 번만 넣는다. 결과의 assetIds와 ranges는 요청 순서대로 대응한다.
+- 한 구간만 저장할 때는 `save_recording`에 projectId, recordingId, startMs와 endMs를 보내고 assetId를 받는다. 두 명령 모두 원본 기준 밀리초로 시작점을 포함하고 끝점을 제외한다. 각 구간은 최소 100ms이며 녹화본이 더 짧으면 전체를 저장한다. 전체 범위는 0부터 recording.durationMs까지다. 프로젝트 보관함의 특정 폴더에 넣을 때는 folderId도 보낸다.
+- 저장을 완료하면 선택한 부분만 보관함에 등록되고 임시 녹화본은 사라진다. 응답이 끊기면 `list_bin_sources`와 `get_pending_recording`으로 먼저 저장 여부를 확인한다.
 
 - 소스 보관함에서 여러 소스 카드를 선택한 뒤 Delete 또는 **선택 삭제**를 사용하면 한 번에 보관함에서 빠진다. 기존 타임라인 배치와 프로젝트 내부 미디어는 유지된다.
 - MCP에서는 `list_bin_sources`에서 projectId와 소스 카드의 assetId를 조회한 뒤 `remove_bin_sources`에 projectId와 assetIds 목록을 보낸다.
@@ -84,6 +100,13 @@ ASS 자막의 글자가 배경에서 치우쳐 있으면 F2에서 해당 문구�
 - 클립 하나를 기준으로 하는 명령은 clips 또는 overlays 항목의 id를 clipId로 쓴다. clips가 비어 있고 visual만 있는 구간은 구간 id를 clipId로 쓴다. 이때 시간은 각 클립의 타임라인 시작 기준 밀리초로, trim.offsetMs가 있으면 그 앞쪽 여백도 포함한다.
 - `split_clip`에 projectId, sceneId, expected(구간 리비전), clipId, atMs를 보내 영상·이미지를 둘로 나눈다. `cut_clip_range`에는 projectId, sceneId, expected, range({clipId, startMs, endMs})와 disposition을 보낸다. startMs는 포함하고 endMs는 제외하며, 영상 안에서 양쪽에 100ms 이상 남겨야 한다. disposition이 `discard`이면 타임라인에서 덜어내고, `library`이면 덜어낸 영상을 MP4로 저장해 savedAssetId를 돌려준다. 저장할 보관함 폴더는 선택 인수 folderId로 지정한다. 변경 후 `scene`으로 새 클립 ID와 리비전을 조회한다.
 - 앱의 **MP4 내보내기**와 `export_scene`은 렌더링한 조각을 목적지 폴더의 임시 파일에서 합친다. 저장이 끝나면 지정한 이름으로 MP4가 나타난다.
+
+## 편집본 미리보기 캡처
+
+- 컷룸의 미리보기에서 **프레임 저장**을 누르면 재생을 멈추고 현재 편집본 화면을 PNG로 저장한다.
+- MCP에서 `capture_preview`를 인자 없이 호출하면 현재 편집본 위치를 일시 정지하고 캡처한다. 홈에서 편집본을 열거나 특정 위치로 이동하려면 `sceneId`와 구간 시작 기준 `atMs`를 함께 보낸다. 예를 들어 `{"sceneId":"구간 UUID","atMs":1200}`은 해당 구간 1.2초로 이동한다. 구간 끝 시각은 제외한다. 편집점은 `resolve_edit_point`로 조회한 `sceneId`와 `atMs`를 사용한다.
+- Windows 컷룸의 편집 화면에서 영상, 오버레이, 자막이 준비되면 실제 미리보기 크기의 PNG와 `projectId`, `sceneId`, `revision`, `atMs`를 반환한다. 창이 최소화되어 있거나 캡처 중 구간이 바뀌면 오류를 확인하고 다시 시도한다.
+- 프로젝트의 media 영상이 같은 경로에서 교체되어도 파일 변경을 감지하면 미리보기와 썸네일을 자동으로 갱신한다. 화면 확인에는 `capture_preview`를 사용한다.
 
 ## MP4 내보내기
 

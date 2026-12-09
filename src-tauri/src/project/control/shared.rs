@@ -1,8 +1,10 @@
-use super::super::{Edit, ProjectStore, model::Kind, shared_guidelines, shared_library};
+use super::super::{
+    Edit, ProjectStore, model::Kind, shared_groups, shared_guidelines, shared_library,
+};
 use super::check_open_project;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 
@@ -17,41 +19,61 @@ mod search;
 )]
 pub(crate) enum Command {
     ListSharedSources {
+        group_id: Option<Uuid>,
         query: Option<String>,
         kind: Option<Kind>,
         folder_path: Option<String>,
         recursive: Option<bool>,
     },
     ImportSharedSources {
+        group_id: Option<Uuid>,
         paths: Vec<PathBuf>,
         dest_folder_id: Option<Uuid>,
     },
     OrganizeSharedLibrary {
+        group_id: Option<Uuid>,
         edit: shared_library::Organize,
     },
-    GetSharedGuidelines,
+    GetSharedGuidelines {
+        group_id: Option<Uuid>,
+    },
     SetSharedGuidelines {
+        group_id: Option<Uuid>,
         expected: u32,
         text: String,
     },
 }
 
 impl Command {
-    pub(crate) fn execute(self, app: &AppHandle, data: &Path) -> Result<Value, String> {
-        self.run(data, |event| {
+    pub(crate) fn execute(self, app: &AppHandle, store: &ProjectStore) -> Result<Value, String> {
+        self.run(store, |event| {
             let _ = app.emit(event, ());
         })
     }
 
-    pub(super) fn run(self, data: &Path, notify: impl FnOnce(&str)) -> Result<Value, String> {
-        match self {
+    pub(super) fn run(
+        self,
+        store: &ProjectStore,
+        notify: impl FnOnce(&str),
+    ) -> Result<Value, String> {
+        let expected_group = match &self {
+            Self::ListSharedSources { group_id, .. }
+            | Self::ImportSharedSources { group_id, .. }
+            | Self::OrganizeSharedLibrary { group_id, .. }
+            | Self::GetSharedGuidelines { group_id }
+            | Self::SetSharedGuidelines { group_id, .. } => *group_id,
+        };
+        let data = &store.app_data;
+        let group = shared_groups::resolve(data, store.id, expected_group)?;
+        let mut result = match self {
             Self::ListSharedSources {
                 query,
                 kind,
                 folder_path,
                 recursive,
+                ..
             } => search::sources(
-                shared_library::list(data)?,
+                shared_library::list(data, group.id)?,
                 query.as_deref(),
                 kind,
                 folder_path.as_deref(),
@@ -60,23 +82,34 @@ impl Command {
             Self::ImportSharedSources {
                 paths,
                 dest_folder_id,
+                ..
             } => {
-                let result = shared_library::import_paths_into(data, &paths, dest_folder_id)?;
+                let result =
+                    shared_library::import_paths_into(data, group.id, &paths, dest_folder_id)?;
                 notify("cutroom-shared-sources-changed");
                 inventory(result)
             }
-            Self::OrganizeSharedLibrary { edit } => {
-                let result = shared_library::organize(data, edit)?;
+            Self::OrganizeSharedLibrary { edit, .. } => {
+                let result = shared_library::organize(data, group.id, edit)?;
                 notify("cutroom-shared-sources-changed");
                 inventory(result)
             }
-            Self::GetSharedGuidelines => Ok(json!(shared_guidelines::get(data)?)),
-            Self::SetSharedGuidelines { expected, text } => {
-                let result = shared_guidelines::save(data, expected, text)?;
+            Self::GetSharedGuidelines { .. } => Ok(json!(shared_guidelines::get(
+                &shared_groups::storage_dir(data, group.id)
+            )?)),
+            Self::SetSharedGuidelines { expected, text, .. } => {
+                let result = shared_guidelines::save(
+                    &shared_groups::storage_dir(data, group.id),
+                    expected,
+                    text,
+                )?;
                 notify("cutroom-shared-guidelines-changed");
                 Ok(json!(result))
             }
-        }
+        }?;
+        result["groupId"] = json!(group.id);
+        result["groupName"] = json!(group.name);
+        Ok(result)
     }
 }
 
@@ -88,6 +121,7 @@ pub(super) fn inventory(inventory: shared_library::Inventory) -> Result<Value, S
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PublishFolder {
     project_id: Uuid,
+    group_id: Option<Uuid>,
     project_folder_id: Uuid,
     dest_folder_id: Option<Uuid>,
 }
@@ -95,7 +129,12 @@ pub(crate) struct PublishFolder {
 impl PublishFolder {
     pub(super) fn apply(self, store: &ProjectStore) -> Result<shared_library::Inventory, String> {
         check_open_project(store, self.project_id)?;
-        shared_library::publish_folder(store, self.project_folder_id, self.dest_folder_id)
+        shared_library::publish_folder(
+            store,
+            self.project_folder_id,
+            self.dest_folder_id,
+            self.group_id,
+        )
     }
 }
 

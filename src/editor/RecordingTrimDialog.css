@@ -1,0 +1,146 @@
+.recording-trim {
+  width: min(94vw, 920px);
+  max-height: 95dvh;
+  padding: 17px 20px;
+  overflow: auto;
+  color: #edf1ea;
+  background: var(--panel);
+  border: 1px solid #526352;
+  border-radius: 10px;
+  font-size: 12px;
+}
+.recording-trim::backdrop { background: #080c09ce; }
+.recording-trim header, .recording-trim footer, .recording-trim-tools, .recording-trim-bounds {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.recording-trim header { margin-bottom: 12px; }
+.recording-trim h2 { margin: 0; font-size: 16px; }
+.recording-trim header span, .recording-trim-clock span, .recording-trim-bounds { color: var(--muted); }
+.recording-trim output { margin-left: auto; }
+.recording-trim output b, .recording-trim-bounds b, .recording-trim-clock {
+  font: 600 13px/1.2 Consolas, monospace;
+}
+.recording-trim output b { margin-left: 4px; color: var(--accent); }
+.recording-trim video {
+  display: block;
+  width: 100%;
+  height: min(50vw, 490px, max(145px, 95dvh - 364px));
+  border-radius: 5px;
+  object-fit: contain;
+  background: #080b09;
+  cursor: pointer;
+}
+.recording-trim-tools { margin: 12px 0 15px; gap: 7px; }
+.recording-trim-tools button:first-child { min-width: 89px; }
+.recording-trim-clock { margin: 0 auto 0 4px; white-space: nowrap; }
+.recording-trim-track {
+  position: relative;
+  height: 48px;
+  margin: 0 15px;
+  background: var(--raised);
+  touch-action: none;
+  user-select: none;
+}
+.recording-trim-track canvas { width: 100%; height: 100%; display: block; }
+.recording-trim-mark {
+  position: absolute;
+  bottom: -5px;
+  height: 3px;
+  min-width: 2px;
+  border-radius: 2px;
+  background: #99c2e8;
+  pointer-events: none;
+}
+.recording-trim-mask { position: absolute; inset: 0; overflow: hidden; }
+.recording-trim-mask > div {
+  position: absolute;
+  inset-block: 0;
+  border-block: 3px solid var(--accent);
+  box-shadow: 0 0 0 100vw #050906bd;
+}
+.recording-trim-track input[type=range] {
+  position: absolute;
+  appearance: none;
+  top: 0;
+  left: -6px;
+  width: calc(100% + 12px);
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: none;
+}
+.recording-trim-track input[type=range]::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 60px;
+  background: white;
+  clip-path: polygon(0 0, 100% 0, 100% 9%, 60% 17%, 60% 100%, 40% 100%, 40% 17%, 0 9%);
+}
+.recording-trim-grip {
+  position: absolute;
+  inset-block: 0;
+  width: 15px;
+  padding: 0;
+  border: none;
+  border-radius: 0 5px 5px 0;
+  background: var(--accent);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.recording-trim-grip.start { transform: translateX(-100%); border-radius: 5px 0 0 5px; }
+.recording-trim-grip:hover { background: #ecffb3; }
+.recording-trim-grip::after {
+  content: "";
+  display: block;
+  margin: auto;
+  height: 15px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--ink);
+}
+.recording-trim-bounds { justify-content: space-between; margin-top: 9px; }
+.recording-trim-bounds b { margin-left: 3px; color: #edf1ea; }
+.recording-trim-parts { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.recording-trim-parts > [role=group] {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 3px;
+  margin-left: -3px;
+  scrollbar-width: thin;
+}
+.recording-trim-part {
+  display: flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  background: var(--raised);
+  border: 1px solid #435047;
+  border-radius: 6px;
+}
+.recording-trim-part:has([aria-pressed=true]) {
+  background: #2c3826;
+  border-color: var(--accent);
+}
+.recording-trim-part button {
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  padding: 7px 10px;
+  text-align: left;
+}
+.recording-trim-part button:hover:enabled { background: #ffffff0d; }
+.recording-trim-part button[aria-pressed] { display: grid; gap: 3px; }
+.recording-trim-part [aria-pressed=true] strong { color: var(--accent); }
+.recording-trim-part span { color: #c1cdc0; font: 12px Consolas, "Malgun Gothic", monospace; }
+.recording-trim-part button + button { color: var(--muted); font-size: 16px; }
+.recording-trim-part button + button:hover:enabled { color: #ffc2aa; }
+.recording-trim p { margin: 8px 0 0; overflow-wrap: anywhere; line-height: 1.6; }
+.recording-trim [role=alert] { color: #ffc2aa; }
+.recording-trim footer { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 13px; }
+.recording-trim footer .danger { margin-right: auto; color: #ffc2aa; }

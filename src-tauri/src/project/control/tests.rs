@@ -3,7 +3,67 @@ use std::{sync::Barrier, thread};
 
 fn shared_command(data: &std::path::Path, request: Value) -> Result<Value, String> {
     let command: shared::Command = serde_json::from_value(request).map_err(|e| e.to_string())?;
-    command.run(data, |_| {})
+    command.run(&ProjectStore::new(data.to_owned()), |_| {})
+}
+
+#[test]
+fn mcp_project_group_selects_the_catalog_and_brief_and_detects_stale_writes() {
+    use super::super::library::Library;
+
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(temp.path().into()).unwrap();
+    let project = library.current().unwrap().id;
+    let groups = |request| {
+        serde_json::from_value::<groups::Command>(request)
+            .unwrap()
+            .run(&library, || {})
+    };
+    let run = |request| shared_command(temp.path(), request);
+    let list = || run(json!({"action":"list_shared_sources"})).unwrap();
+    let read = || run(json!({"action":"get_shared_guidelines"})).unwrap();
+    let assign = |id: &Value| {
+        groups(json!({"action":"assign_shared_group","projectIds":[project],"groupId":id}))
+    };
+    let write = |group: &Value, expected, text| {
+        run(json!({
+            "action":"set_shared_guidelines", "groupId":group,"expected":expected,"text":text
+        }))
+    };
+    let first = read()["groupId"].clone();
+    let folder = Uuid::new_v4();
+    run(json!({"action":"organize_shared_library","groupId":first,
+        "edit":{"type":"createFolder","id":folder,"parentId":null,"name":"오프닝"}}))
+    .unwrap();
+    write(&first, 0, "브랜드 A").unwrap();
+
+    let created = groups(json!({"action":"create_shared_group","name":"브랜드 B"})).unwrap();
+    let second = created["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["name"] == "브랜드 B")
+        .unwrap()["id"]
+        .clone();
+    assert!(groups(json!({"action":"assign_shared_group","projectIds":[project,Uuid::new_v4()],"groupId":second})).is_err());
+    assert_eq!(read()["groupId"], first);
+    assign(&second).unwrap();
+    assert_eq!(list()["folders"], json!([]));
+    assert_eq!(read()["text"], "");
+    write(&second, 0, "다른 채널").unwrap();
+    assert!(write(&first, 1, "잘못된 대상").is_err());
+    assert!(
+        run(json!({"action":"organize_shared_library","groupId":first,
+        "edit":{"type":"createFolder","id":Uuid::new_v4(),"parentId":null,"name":"과거 요청"}}))
+        .is_err()
+    );
+    assert_eq!(list()["groupId"], second);
+    assert_eq!(list()["folders"], json!([]));
+    assert_eq!(read()["text"], "다른 채널");
+    groups(json!({"action":"rename_shared_group","groupId":second,"name":"두 번째 채널"})).unwrap();
+    assert_eq!(read()["groupName"], "두 번째 채널");
+    assign(&first).unwrap();
+    assert_eq!(read()["text"], "브랜드 A");
+    assert_eq!(list()["folders"][0]["folderId"], json!(folder));
 }
 
 #[test]
@@ -217,6 +277,26 @@ fn shared_search_and_placement_return_distinct_library_and_project_ids() {
     assert!(find("video")["sources"].as_array().unwrap().is_empty());
     let hits = find("image");
     let shared_id = &hits["sources"][0]["sharedSourceId"];
+    let read = |request| -> Result<Value, String> {
+        let Command::GetAsset(target) =
+            serde_json::from_value(request).map_err(|e| e.to_string())?
+        else {
+            panic!("expected get_asset")
+        };
+        target.read(&store, &store.load()?)
+    };
+    let source = json!({"action":"get_asset","sharedSourceId":shared_id,"groupId":hits["groupId"]});
+    let raw = read(source.clone()).unwrap();
+    assert!(raw["assetId"].is_null());
+    assert_eq!(raw["available"], true);
+    assert!(
+        read(json!({"action":"get_asset","sharedSourceId":shared_id,"groupId":Uuid::new_v4()}))
+            .is_err()
+    );
+    assert!(
+        read(json!({"action":"get_asset","sharedSourceId":shared_id,"assetId":Uuid::new_v4()}))
+            .is_err()
+    );
     let clip_id = Uuid::new_v4();
     let place = |project_id, expected| {
         let command = serde_json::from_value(json!({
@@ -234,6 +314,11 @@ fn shared_search_and_placement_return_distinct_library_and_project_ids() {
     assert_eq!(response["sharedSourceId"], *shared_id);
     assert_ne!(response["assetId"], *shared_id);
     assert_eq!(response["clipId"], json!(clip_id));
+    assert_eq!(read(source).unwrap()["assetId"], response["assetId"]);
+    assert_eq!(
+        read(json!({"action":"get_asset","assetId":response["assetId"]})).unwrap()["path"],
+        raw["path"]
+    );
     let project = store.load().unwrap();
     assert_eq!(
         json!(project.scenes[0].settings.clips[0].visual.source.asset_id),
@@ -253,15 +338,17 @@ fn shared_audio_response_identifies_the_saved_bgm_clip_or_the_scene_audio_slot()
         .project
         .scenes[0]
         .id;
-    let shared_id = Uuid::new_v4();
     let asset_id = Uuid::new_v4();
-    let media = shared_library::media_dir(tmp.path());
-    std::fs::create_dir_all(&media).unwrap();
-    std::fs::write(
-        media.join(format!("{shared_id}.wav")),
-        b"fixture with known duration",
-    )
-    .unwrap();
+    // One second of 8-bit mono PCM. The existing project binding knows its
+    // duration even on test machines without an installed FFprobe.
+    let wave = tmp.path().join("voice.wav");
+    let mut pcm = b"RIFF\x64\x1f\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x40\x1f\0\0".to_vec();
+    pcm.resize(44 + 8000, 128);
+    std::fs::write(&wave, pcm).unwrap();
+    let shared_id = shared_library::import_paths(tmp.path(), &[wave])
+        .unwrap()
+        .sources[0]
+        .id;
     store
         .mutate(|p, _, _| {
             let bound: Asset = serde_json::from_value(json!({

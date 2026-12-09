@@ -16,6 +16,62 @@ fn project_store(data: &Path) -> ProjectStore {
 }
 
 #[test]
+fn switching_groups_keeps_existing_clips_and_checks_new_placements_even_for_bound_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path();
+    let store = project_store(data);
+    let peer = project_store(data);
+    let group = shared_groups::create(data, "방송".into()).unwrap().id;
+    let image = data.join("로고.png");
+    fs::write(&image, include_bytes!("../../../icons/32x32.png")).unwrap();
+    let catalog = import_paths(data, std::slice::from_ref(&image)).unwrap();
+    let shared = catalog.sources[0].id;
+    let scene_id = store.load().unwrap().scenes[0].id;
+    let place = |group_id: Option<Uuid>, expected| {
+        store.edit(
+            serde_json::from_value(json!({
+                "type":"placeSharedSource", "groupId":group_id, "sharedSourceId":shared,
+                "sceneId":scene_id, "expected":expected, "atMs":0, "clipId":Uuid::new_v4()
+            }))
+            .unwrap(),
+        )
+    };
+    let placed = place(Some(Uuid::nil()), 0).unwrap();
+    let bound = placed.project.assets[0].id;
+    shared_groups::assign(data, &[store.id, peer.id], group).unwrap();
+    assert!(list(data, group).unwrap().sources.is_empty());
+    assert!(place(None, 1).is_err());
+    assert!(publish_into(&store, &[bound], None, Some(group)).is_err());
+    let loaded = store.sync_media().unwrap().0;
+    let source = loaded.asset(bound).unwrap();
+    assert!(!source.missing);
+    assert_eq!(
+        source.path_in(&store.media_dir()),
+        catalog.sources[0].path_in(&catalog.media_dir)
+    );
+    assert_eq!(
+        loaded.scenes[0].settings.clips[0].visual.source.asset_id,
+        bound
+    );
+    assert_eq!(loaded.scenes[0].revision, 1);
+
+    fs::create_dir_all(peer.media_dir()).unwrap();
+    fs::copy(&image, peer.media_dir().join("채널 로고.png")).unwrap();
+    let local = peer.sync_media().unwrap().0.assets[0].id;
+    assert!(publish_into(&peer, &[local], None, Some(Uuid::nil())).is_err());
+    let scoped = publish_into(&peer, &[local], None, Some(group)).unwrap();
+    assert_eq!(scoped.group_id, group);
+    assert_eq!(scoped.entries[0].name, "채널 로고.png");
+    assert_eq!(scoped.sources[0].id, shared);
+    assert_eq!(list(data, Uuid::nil()).unwrap().entries[0].name, "로고.png");
+    assert!(place(Some(Uuid::nil()), 1).is_err());
+    let placed = place(Some(group), 1).unwrap();
+    assert_eq!(placed.project.scenes[0].settings.clips.len(), 2);
+    assert_eq!(placed.project.assets.len(), 1);
+    assert_eq!(fs::read_dir(media_dir(data)).unwrap().count(), 1);
+}
+
+#[test]
 fn one_shared_image_used_by_two_projects_survives_reopen_drag_and_undo_without_media_copies() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path();
@@ -69,15 +125,18 @@ fn one_shared_image_used_by_two_projects_survives_reopen_drag_and_undo_without_m
         json!({"type":"renameFolder", "id":folder, "name":"방송 자료"}),
         json!({"type":"renameEntry", "id":entry_id, "name":"방송 로고.png"}),
     ] {
-        organize(data, serde_json::from_value(action).unwrap()).unwrap();
+        organize(data, Uuid::nil(), serde_json::from_value(action).unwrap()).unwrap();
     }
-    let catalog = list(data).unwrap();
+    let catalog = list(data, Uuid::nil()).unwrap();
     assert_eq!(catalog.entries[0].shared_source_id, shared);
     assert_eq!(catalog.entries[0].folder_id, Some(folder));
     for (store, local_id) in projects {
         let p = store.sync_media().unwrap().0;
         let bound = p.asset(local_id).unwrap();
-        assert_eq!(p.scenes[0].settings.clips[0].visual.source.asset_id, local_id);
+        assert_eq!(
+            p.scenes[0].settings.clips[0].visual.source.asset_id,
+            local_id
+        );
         assert_eq!(bound.path_in(&store.media_dir()), original);
         assert!(!bound.missing);
         assert_eq!(fs::read_dir(store.media_dir()).unwrap().count(), 0);
@@ -111,6 +170,7 @@ fn earlier_shared_overlay_fits_before_a_later_clip_and_duplicate_or_overlapping_
     let scene = store.load().unwrap().scenes[0].id;
     let place = |clip_id: Uuid, expected: u32, at_ms: u64| {
         store.edit(Edit::PlaceSharedSource(Placement {
+            group_id: None,
             shared_source_id: shared,
             scene_id: scene,
             expected,
@@ -168,6 +228,7 @@ fn shared_audio_can_be_placed_on_voice_and_bgm_using_the_same_reference() {
     let scene = store.load().unwrap().scenes[0].id;
     let place = |expected, at_ms, target, id| {
         store.edit(Edit::PlaceSharedSource(Placement {
+            group_id: None,
             shared_source_id: shared,
             scene_id: scene,
             expected,

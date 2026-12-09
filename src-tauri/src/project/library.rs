@@ -1,4 +1,4 @@
-use super::{Project, ProjectStore, files::atomic_json, run_io, save};
+use super::{Project, ProjectStore, files::atomic_json, run_io, save, shared_groups};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -30,9 +30,19 @@ struct OpenProjects {
     startup_notice: Option<String>,
 }
 
+pub(crate) mod groups;
 #[cfg(test)]
 mod tests;
 pub(crate) mod transfer;
+
+enum Registration<'a> {
+    Open,
+    Create {
+        name: &'a str,
+        group_id: Option<Uuid>,
+    },
+    Replace(Uuid),
+}
 
 pub(crate) struct Library {
     data: PathBuf,
@@ -118,6 +128,7 @@ impl Library {
         Ok(ProjectStore::at(self.data.clone(), entry.path.clone(), id))
     }
 
+    #[cfg(test)]
     fn activate(
         &self,
         path: PathBuf,
@@ -125,15 +136,18 @@ impl Library {
         name: Option<&str>,
         grant: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<ProjectStore, String> {
-        self.activate_replacing(path, expected, name, None, grant)
+        let registration = name.map_or(Registration::Open, |name| Registration::Create {
+            name,
+            group_id: None,
+        });
+        self.activate_project(path, expected, registration, grant)
     }
 
-    fn activate_replacing(
+    fn activate_project(
         &self,
         path: PathBuf,
         expected: Uuid,
-        name: Option<&str>,
-        previous: Option<Uuid>,
+        registration: Registration<'_>,
         grant: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<ProjectStore, String> {
         let mut state = self
@@ -143,9 +157,18 @@ impl Library {
         if state.current.session != expected {
             return Err("열린 프로젝트가 바뀌었습니다.".into());
         }
-        let path = match name {
-            Some(name) => create(&path, name)?,
-            None => path,
+        let (path, group_id, previous) = match registration {
+            Registration::Open => (path, None, None),
+            Registration::Create { name, group_id } => {
+                if let Some(id) = group_id {
+                    shared_groups::get(&self.data, id)?;
+                }
+                (create(&path, name)?, group_id, None)
+            }
+            Registration::Replace(id) => {
+                let group = shared_groups::for_project(&self.data, id)?;
+                (path, Some(group.id), Some(id))
+            }
         };
         let path = dunce::canonicalize(&path).map_err(|_| "프로젝트 폴더를 찾을 수 없습니다.")?;
         let mut entry = state
@@ -178,6 +201,9 @@ impl Library {
             old.hidden = true;
         }
         recent.retain(|e| e.id != entry.id);
+        if let Some(group_id) = group_id {
+            shared_groups::assign(&self.data, &[entry.id], group_id)?;
+        }
         recent.insert(0, entry);
         atomic_json(&self.data.join("recent-projects.json"), &recent)?;
         store.session = Uuid::new_v4();
@@ -240,6 +266,9 @@ pub(crate) fn grant_media(app: &AppHandle, path: &Path) -> Result<(), String> {
     scope
         .allow_directory(root.join(".cutroom-retained"), false)
         .map_err(|e| e.to_string())?;
+    scope
+        .allow_directory(root.join(".cutroom-recordings"), false)
+        .map_err(|e| e.to_string())?;
     scope.allow_directory(path, true).map_err(|e| e.to_string())
 }
 
@@ -297,28 +326,27 @@ pub(crate) fn project_forget(
 }
 
 #[tauri::command]
-pub(crate) async fn project_recent(library: State<'_, Library>) -> Result<Value, String> {
+pub(crate) async fn project_recent(
+    library: State<'_, Library>,
+) -> Result<Vec<groups::ProjectInfo>, String> {
     let recent = library.recent()?;
     let data = library.data.clone();
-    run_io(move || {
-        let mut items = Vec::new();
-        for entry in recent {
-            let store = ProjectStore::at(data.clone(), entry.path.clone(), entry.id);
-            let title = store.load().ok().map(|p| p.title);
-            items.push(json!({"id":entry.id,"path":entry.path,"title":title}));
-        }
-        Ok(json!(items))
-    })
-    .await
+    run_io(move || Ok(groups::project_info(&data, recent))).await
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub(crate) enum Open {
-    Create { name: String },
+    Create {
+        name: String,
+        #[serde(rename = "groupId")]
+        group_id: Option<Uuid>,
+    },
     Browse,
     OpenFile,
-    Recent { id: Uuid },
+    Recent {
+        id: Uuid,
+    },
 }
 
 fn manifest_directory(file: &Path) -> Result<PathBuf, String> {
@@ -378,15 +406,15 @@ pub(crate) async fn project_switch(
 ) -> Result<bool, String> {
     run_io(move || {
         let library = app.state::<Library>();
-        let (path, name) = match action {
+        let (path, registration) = match &action {
             Open::Recent { id } => (
                 library
                     .recent()?
                     .into_iter()
-                    .find(|e| e.id == id)
+                    .find(|e| e.id == *id)
                     .ok_or("최근 프로젝트를 찾을 수 없습니다.")?
                     .path,
-                None,
+                Registration::Open,
             ),
             Open::OpenFile => {
                 let Some(file) = app
@@ -401,7 +429,7 @@ pub(crate) async fn project_switch(
                 let file = file
                     .into_path()
                     .map_err(|_| "로컬 프로젝트 파일을 선택해 주세요.")?;
-                (manifest_directory(&file)?, None)
+                (manifest_directory(&file)?, Registration::Open)
             }
             choice => {
                 let title = if matches!(choice, Open::Create { .. }) {
@@ -418,15 +446,18 @@ pub(crate) async fn project_switch(
                     .map_err(|_| "로컬 폴더를 선택해 주세요.")?;
                 (
                     path,
-                    if let Open::Create { name } = choice {
-                        Some(name)
+                    if let Open::Create { name, group_id } = choice {
+                        Registration::Create {
+                            name,
+                            group_id: *group_id,
+                        }
                     } else {
-                        None
+                        Registration::Open
                     },
                 )
             }
         };
-        library.activate(path, store.session, name.as_deref(), |media| {
+        library.activate_project(path, store.session, registration, |media| {
             grant_media(&app, media)
         })?;
         Ok(true)

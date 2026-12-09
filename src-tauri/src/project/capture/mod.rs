@@ -1,7 +1,8 @@
+pub(crate) mod preview;
 pub(crate) mod recording;
 pub(crate) mod region;
 
-use super::{ProjectStore, RenderedSource, files};
+use super::{ProjectStore, ProjectView, RenderedSource, files, generated, model::Asset};
 use tempfile::NamedTempFile;
 
 fn register(
@@ -17,19 +18,28 @@ fn register(
         asset.has_audio = has_audio;
     }
     let asset_id = asset.id;
-    let view = store.mutate(|project, media, added| {
-        // A recording may finish after its destination folder has been removed.
-        asset.folder_id = folder_id.filter(|id| project.folders.iter().any(|f| f.id == *id));
-        super::generated::publish(
-            project,
-            media,
-            added,
-            asset,
-            super::generated::Input::Staged(output),
-        )?;
-        Ok(())
-    })?;
+    let view = register_prepared(
+        store,
+        vec![(asset, generated::Input::Staged(output))],
+        folder_id,
+    )?;
     Ok(RenderedSource { view, asset_id })
+}
+
+fn register_prepared(
+    store: &ProjectStore,
+    outputs: Vec<(Asset, generated::Input<'_>)>,
+    folder_id: Option<uuid::Uuid>,
+) -> Result<ProjectView, String> {
+    store.mutate(|project, media, added| {
+        // A recording may finish after its destination folder has been removed.
+        let folder = folder_id.filter(|id| project.folders.iter().any(|f| f.id == *id));
+        for (mut asset, input) in outputs {
+            asset.folder_id = folder;
+            generated::publish(project, media, added, asset, input)?;
+        }
+        Ok(())
+    })
 }
 
 fn staged_file(store: &ProjectStore, suffix: &str) -> Result<NamedTempFile, String> {

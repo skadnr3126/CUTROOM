@@ -1,8 +1,13 @@
-//! The author's production notes apply to all projects on this installation.
-use super::{files::atomic_json, run_io};
+//! Each group shares a versioned production brief across its projects.
+use super::{ProjectStore, files::atomic_json, run_io, shared_groups};
 use serde::{Deserialize, Serialize};
-use std::{fs, io::ErrorKind, path::Path};
-use tauri::{AppHandle, Emitter, Manager};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
 
 const FILE: &str = "shared-production-guidelines.json";
 
@@ -50,20 +55,49 @@ pub(super) fn save(data: &Path, expected: u32, text: String) -> Result<Guideline
     Ok(updated)
 }
 
+fn directory(
+    store: &ProjectStore,
+    group_id: Option<Uuid>,
+    expected_project_group: bool,
+) -> Result<PathBuf, String> {
+    let data = &store.app_data;
+    let group = match group_id {
+        Some(id) if !expected_project_group => shared_groups::get(data, id)?,
+        _ => shared_groups::resolve(data, store.id, group_id)?,
+    };
+    Ok(shared_groups::storage_dir(data, group.id))
+}
+
 #[tauri::command]
-pub(crate) async fn shared_guidelines_get(app: AppHandle) -> Result<Guidelines, String> {
-    let data = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-    run_io(move || get(&data)).await
+pub(crate) async fn shared_guidelines_get(
+    store: ProjectStore,
+    group_id: Option<Uuid>,
+    expected_project_group: Option<bool>,
+) -> Result<Guidelines, String> {
+    run_io(move || {
+        get(&directory(
+            &store,
+            group_id,
+            expected_project_group.unwrap_or(false),
+        )?)
+    })
+    .await
 }
 
 #[tauri::command]
 pub(crate) async fn shared_guidelines_save(
     app: AppHandle,
+    store: ProjectStore,
+    group_id: Option<Uuid>,
+    expected_project_group: Option<bool>,
     expected: u32,
     text: String,
 ) -> Result<Guidelines, String> {
-    let data = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-    let saved = run_io(move || save(&data, expected, text)).await?;
+    let saved = run_io(move || {
+        let data = directory(&store, group_id, expected_project_group.unwrap_or(false))?;
+        save(&data, expected, text)
+    })
+    .await?;
     let _ = app.emit("cutroom-shared-guidelines-changed", ());
     Ok(saved)
 }
@@ -71,6 +105,31 @@ pub(crate) async fn shared_guidelines_save(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_brief_stays_in_default_and_editor_drafts_cannot_cross_groups() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let store = ProjectStore::new(data.to_owned());
+        save(data, 0, "기존 작업 지침".into()).unwrap();
+        let group = shared_groups::create(data, "가이드".into()).unwrap();
+        let other = directory(&store, Some(group.id), false).unwrap();
+        assert!(get(&other).unwrap().text.is_empty());
+        save(&other, 0, "가이드 작업 지침".into()).unwrap();
+        assert_eq!(
+            get(&directory(&store, None, false).unwrap()).unwrap().text,
+            "기존 작업 지침"
+        );
+        shared_groups::assign(data, &[store.id], group.id).unwrap();
+        assert!(directory(&store, Some(Uuid::nil()), true).is_err());
+        assert_eq!(
+            get(&directory(&store, Some(group.id), true).unwrap())
+                .unwrap()
+                .text,
+            "가이드 작업 지침"
+        );
+        assert_eq!(get(data).unwrap().revision, 1);
+    }
 
     #[test]
     fn independent_editors_share_notes_and_cannot_overwrite_a_newer_draft() {

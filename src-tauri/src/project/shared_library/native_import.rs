@@ -9,6 +9,7 @@ use uuid::Uuid;
 /// Expand a filesystem selection into the same parent-first tree used by Explorer drops.
 pub(in crate::project) fn import_paths_into(
     data: &Path,
+    group_id: Uuid,
     paths: &[PathBuf],
     folder_id: Option<Uuid>,
 ) -> Result<Inventory, String> {
@@ -75,7 +76,7 @@ pub(in crate::project) fn import_paths_into(
         .iter()
         .map(|(path, name, parent)| (path.as_path(), name.as_str(), *parent))
         .collect::<Vec<_>>();
-    import_tree(data, folder_id, &folders, &inputs)
+    import_tree(data, group_id, folder_id, &folders, &inputs)
 }
 
 #[cfg(test)]
@@ -97,7 +98,8 @@ mod tests {
             .unwrap();
         }
         fs::write(input.join("시작/메모.txt"), "촬영 메모").unwrap();
-        let import = || import_paths_into(&data, std::slice::from_ref(&input), None).unwrap();
+        let import =
+            || import_paths_into(&data, Uuid::nil(), std::slice::from_ref(&input), None).unwrap();
         let before = import();
         let after = import();
         assert_eq!(after.sources.len(), 1);

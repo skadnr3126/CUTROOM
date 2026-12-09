@@ -3393,7 +3393,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-app"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -3408,6 +3408,7 @@ dependencies = [
  "tempfile",
  "toml_edit 0.25.19+spec-1.1.0",
  "uuid",
+ "webview2-com",
  "windows",
  "windows-core",
  "zip",

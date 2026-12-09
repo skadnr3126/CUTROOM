@@ -33,6 +33,7 @@ fn publishes_project_subtree_to_existing_shared_folder_without_changing_sources(
     let destination = Uuid::new_v4();
     organize(
         temp.path(),
+        Uuid::nil(),
         Organize::CreateFolder {
             id: destination,
             parent_id: None,
@@ -40,7 +41,7 @@ fn publishes_project_subtree_to_existing_shared_folder_without_changing_sources(
         },
     )
     .unwrap();
-    let first = publish_folder(&store, folder, Some(destination)).unwrap();
+    let first = publish_folder(&store, folder, Some(destination), None).unwrap();
     let imported = |parent, name| {
         first
             .folders
@@ -64,7 +65,7 @@ fn publishes_project_subtree_to_existing_shared_folder_without_changing_sources(
         assert_eq!(file.name, "표지.png");
         assert_eq!(file.shared_source_id, first.sources[0].id);
     }
-    let next = publish_folder(&store, folder, Some(destination)).unwrap();
+    let next = publish_folder(&store, folder, Some(destination), None).unwrap();
     assert_eq!(
         serde_json::to_value(first).unwrap(),
         serde_json::to_value(next).unwrap()
@@ -95,24 +96,24 @@ fn publishes_empty_and_legacy_folders_and_rejects_incomplete_publication() {
         ]
     });
     fs::write(store.directory().join("project.json"), project.to_string()).unwrap();
-    let only_empty = publish_folder(&store, empty, None).unwrap();
+    let only_empty = publish_folder(&store, empty, None, None).unwrap();
     assert!(only_empty.entries.is_empty());
     assert_eq!(only_empty.folders.len(), 1);
     let before = serde_json::to_value(only_empty).unwrap();
     assert!(
-        publish_folder(&store, root, None)
+        publish_folder(&store, root, None, None)
             .err()
             .unwrap()
             .contains("표시 이름")
     );
     fs::write(store.media_dir().join(format!("{id}.png")), PNG).unwrap();
-    assert!(publish_folder(&store, root, Some(Uuid::new_v4())).is_err());
-    assert!(publish_folder(&store, Uuid::new_v4(), None).is_err());
+    assert!(publish_folder(&store, root, Some(Uuid::new_v4()), None).is_err());
+    assert!(publish_folder(&store, Uuid::new_v4(), None, None).is_err());
     assert_eq!(
         before,
-        serde_json::to_value(list(temp.path()).unwrap()).unwrap()
+        serde_json::to_value(list(temp.path(), Uuid::nil()).unwrap()).unwrap()
     );
-    let after = publish_folder(&store, root, None).unwrap();
+    let after = publish_folder(&store, root, None, None).unwrap();
     assert_eq!(after.folders.len(), 3);
     assert_eq!(after.entries.len(), 1);
     assert_eq!(after.entries[0].name, "표시 이름.png");

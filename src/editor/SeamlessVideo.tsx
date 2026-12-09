@@ -111,7 +111,7 @@ function VideoSlot({ source, slot, visible, playing, rate, seekVersion, guardEnd
 
   const visibility = visible ? "visible" : "hidden";
   return <>
-    <video ref={ref} src={source.url} playsInline preload="auto" muted={slot !== "current" || !!source.muted}
+    <video data-slot={slot} ref={ref} src={source.url} playsInline preload="auto" muted={slot !== "current" || !!source.muted}
       style={{ visibility }} aria-hidden={!visible} onLoadedMetadata={sync} onLoadedData={sync}
       onCanPlay={sync} onSeeked={sync} onError={sync} />
     <canvas ref={surface} hidden aria-hidden="true" className="cut-preview-frame" style={{ visibility }} />

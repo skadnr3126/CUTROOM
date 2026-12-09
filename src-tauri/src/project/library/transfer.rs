@@ -162,6 +162,8 @@ mod tests {
             })
             .unwrap();
         let file = tmp.path().join("편집본.cutroom.zip");
+        let group = crate::project::shared_groups::create(&library.data, "가이드".into()).unwrap();
+        library.assign_group(&[source.id], group.id).unwrap();
         package::export(&source, &file, |_| {}).unwrap();
         let mut archive = Package::open(&file).unwrap();
         let old = existing(&library, &archive.header).unwrap().unwrap();
@@ -170,7 +172,12 @@ mod tests {
         let stage = archive.unpack(tmp.path(), false, |_| {}).unwrap();
         let path = package::publish(stage, tmp.path(), "편집본").unwrap();
         let imported = library
-            .activate_replacing(path.clone(), source.session, None, Some(old.id), |_| Ok(()))
+            .activate_project(
+                path.clone(),
+                source.session,
+                super::super::Registration::Replace(old.id),
+                |_| Ok(()),
+            )
             .unwrap();
         assert_eq!(
             fs::read(source.directory().join("project.json")).unwrap(),
@@ -182,6 +189,10 @@ mod tests {
         );
         let reopened = Library::open(tmp.path().join("library")).unwrap();
         assert_eq!(reopened.current().unwrap().directory(), path);
+        assert_eq!(
+            reopened.group_view().unwrap().memberships[&imported.id],
+            group.id
+        );
         assert!(reopened.recent().unwrap().iter().all(|e| e.id != old.id));
     }
 }
@@ -244,11 +255,12 @@ pub(crate) async fn project_import_package(
         let _ = progress.send(package::PackageProgress::Opening);
         let path = package::publish(stage, &parent, &archive.header.title)?;
         library
-            .activate_replacing(
+            .activate_project(
                 path.clone(),
                 store.session,
-                None,
-                replacing.map(|p| p.id),
+                replacing.map_or(super::Registration::Open, |p| {
+                    super::Registration::Replace(p.id)
+                }),
                 |media| grant_media(&app, media),
             )
             .map_err(|e| {

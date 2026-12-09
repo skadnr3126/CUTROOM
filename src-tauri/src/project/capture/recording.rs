@@ -1,115 +1,94 @@
-use super::super::{ProjectStore, RenderedSource, files, run_io};
-use super::{register, staged_file};
-use serde::Deserialize;
-use std::{collections::HashMap, io::Write, path::Path, sync::Mutex};
+//! A completed recording stays private to its project session until its selections are saved.
+mod encode;
+mod save;
+#[cfg(test)]
+mod tests;
+
+use super::super::{ProjectStore, files, run_io};
+pub(crate) use encode::{Audio, Container};
+use encode::{Prepared, Recording};
+pub(crate) use save::{RecordingRange, SavedRecording};
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+};
 use tauri::{
-    State,
+    AppHandle, Emitter, State,
     ipc::{InvokeBody, Request},
 };
-use tempfile::NamedTempFile;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Container {
-    Mp4,
-    Matroska,
-    Webm,
+enum Stage {
+    Capturing(Recording),
+    Ready(Prepared),
 }
 
-#[derive(Clone, Copy, PartialEq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Audio {
-    None,
-    Aac,
-    Opus,
-    Pcm,
+struct Entry {
+    session: Uuid,
+    stage: Stage,
 }
 
-struct Recording {
-    input: NamedTempFile,
-    container: Container,
-    audio: Audio,
-    offset: u64,
+#[derive(Clone, Default)]
+pub(crate) struct RecordingInbox(Arc<Mutex<HashMap<Uuid, Entry>>>);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecordingPreview {
+    id: Uuid,
+    path: PathBuf,
+    duration_ms: u64,
 }
 
-impl Recording {
-    fn append(&mut self, offset: u64, data: &[u8]) -> Result<(), String> {
-        if offset != self.offset {
-            return Err("녹화 데이터의 순서가 맞지 않습니다.".into());
+impl Prepared {
+    fn preview(&self, id: Uuid) -> RecordingPreview {
+        RecordingPreview {
+            id,
+            path: self.mp4.path().to_owned(),
+            duration_ms: self.duration_ms,
         }
-        self.input
-            .write_all(data)
-            .map_err(|_| "녹화 데이터를 쓸 수 없습니다. 디스크 공간을 확인해 주세요.")?;
-        self.offset += data.len() as u64;
-        Ok(())
-    }
-
-    fn finish(
-        &self,
-        store: &ProjectStore,
-        ffmpeg: &Path,
-        folder_id: Option<Uuid>,
-    ) -> Result<RenderedSource, String> {
-        let mp4 = staged_file(store, ".mp4")?;
-        let mut cmd = files::media_command(ffmpeg);
-        cmd.args(["-nostdin", "-v", "error", "-y", "-i"])
-            .arg(self.input.path())
-            .args(["-map", "0:v:0"]);
-        match self.audio {
-            Audio::None => {
-                cmd.arg("-an");
-            }
-            Audio::Aac => {
-                cmd.args(["-map", "0:a:0", "-c:a", "copy"]);
-            }
-            Audio::Pcm | Audio::Opus => {
-                cmd.args(["-map", "0:a:0", "-c:a", "aac", "-b:a", "192k"]);
-            }
-        }
-        if matches!(self.container, Container::Mp4 | Container::Matroska) {
-            cmd.args(["-c:v", "copy"]);
-        } else {
-            cmd.args([
-                "-vf",
-                "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-pix_fmt",
-                "yuv420p",
-            ]);
-        }
-        let output = cmd
-            .args(["-movflags", "+faststart"])
-            .arg(mp4.path())
-            .output()
-            .map_err(|_| "녹화본을 저장할 FFmpeg를 실행할 수 없습니다.")?;
-        if !output.status.success() {
-            if self.audio != Audio::None
-                && String::from_utf8_lossy(&output.stderr).contains("0:a:0")
-                && String::from_utf8_lossy(&output.stderr).contains("matches no streams")
-            {
-                return Err("녹화 데이터에 요청한 오디오 트랙이 없습니다. 공유 창의 오디오 설정을 확인하고 다시 녹화해 주세요.".into());
-            }
-            return Err(
-                "녹화본을 MP4로 저장할 수 없습니다. 디스크 공간을 확인하고 다시 시도해 주세요."
-                    .into(),
-            );
-        }
-        register(
-            store,
-            mp4,
-            "화면 녹화.mp4",
-            folder_id,
-            self.audio != Audio::None,
-        )
     }
 }
 
-#[derive(Default)]
-pub(crate) struct RecordingInbox(Mutex<HashMap<Uuid, Recording>>);
+impl RecordingInbox {
+    fn lock(&self) -> Result<MutexGuard<'_, HashMap<Uuid, Entry>>, String> {
+        self.0
+            .lock()
+            .map_err(|_| "녹화 파일을 열 수 없습니다.".into())
+    }
+
+    // Removing the entry claims it exclusively while FFmpeg runs, without blocking the UI
+    // or allowing a second save from MCP. On failure the same input is put back.
+    fn take(&self, store: &ProjectStore, id: Uuid) -> Result<Entry, String> {
+        let mut entries = self.lock()?;
+        if entries
+            .get(&id)
+            .is_some_and(|entry| entry.session != store.session)
+        {
+            return Err("다른 프로젝트에서 시작한 녹화입니다.".into());
+        }
+        entries
+            .remove(&id)
+            .ok_or_else(|| "이미 처리 중이거나 종료된 녹화입니다.".into())
+    }
+
+    fn prepare(&self, store: &ProjectStore, id: Uuid) -> Result<RecordingPreview, String> {
+        let ffmpeg =
+            files::find_tool(&store.app_data, "ffmpeg").ok_or("FFmpeg를 찾을 수 없습니다.")?;
+        let mut entry = self.take(store, id)?;
+        let result = match &entry.stage {
+            Stage::Ready(ready) => Ok(ready.preview(id)),
+            Stage::Capturing(raw) => raw.prepare(store, &ffmpeg).map(|ready| {
+                let preview = ready.preview(id);
+                entry.stage = Stage::Ready(ready);
+                preview
+            }),
+        };
+        self.lock()?.insert(id, entry);
+        result
+    }
+}
 
 #[tauri::command]
 pub(crate) fn begin_recording(
@@ -121,25 +100,12 @@ pub(crate) fn begin_recording(
     files::find_tool(&store.app_data, "ffmpeg")
         .ok_or("녹화에 필요한 FFmpeg를 찾을 수 없습니다.")?;
     let id = Uuid::new_v4();
-    let input = staged_file(
-        &store,
-        match container {
-            Container::Mp4 => ".mp4",
-            Container::Matroska => ".mkv",
-            Container::Webm => ".webm",
-        },
-    )?;
-    let mut slot = inbox
-        .0
-        .lock()
-        .map_err(|_| "녹화 저장 공간을 열 수 없습니다.")?;
-    slot.insert(
+    let stage = Stage::Capturing(Recording::new(&store, container, audio)?);
+    inbox.lock()?.insert(
         id,
-        Recording {
-            input,
-            container,
-            audio,
-            offset: 0,
+        Entry {
+            session: store.session,
+            stage,
         },
     );
     Ok(id)
@@ -147,6 +113,7 @@ pub(crate) fn begin_recording(
 
 #[tauri::command]
 pub(crate) fn append_recording(
+    store: ProjectStore,
     inbox: State<'_, RecordingInbox>,
     request: Request<'_>,
 ) -> Result<(), String> {
@@ -160,163 +127,110 @@ pub(crate) fn append_recording(
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("녹화 데이터를 읽을 수 없습니다.".into());
     };
-    let mut slot = inbox.0.lock().map_err(|_| "녹화 파일을 열 수 없습니다.")?;
-    slot.get_mut(&id)
-        .ok_or("종료된 녹화입니다.")?
-        .append(offset, bytes)
+    let mut entries = inbox.lock()?;
+    match entries.get_mut(&id) {
+        Some(Entry {
+            session,
+            stage: Stage::Capturing(raw),
+        }) if *session == store.session => raw.append(offset, bytes),
+        _ => Err("종료된 녹화입니다.".into()),
+    }
 }
 
 #[tauri::command]
-pub(crate) async fn finish_recording(
+pub(crate) async fn prepare_recording(
     store: ProjectStore,
     inbox: State<'_, RecordingInbox>,
     id: Uuid,
+) -> Result<RecordingPreview, String> {
+    let inbox = inbox.inner().clone();
+    run_io(move || inbox.prepare(&store, id)).await
+}
+
+pub(crate) fn pending(
+    store: &ProjectStore,
+    inbox: &RecordingInbox,
+) -> Result<Option<RecordingPreview>, String> {
+    let entries = inbox.lock()?;
+    Ok(entries.iter().find_map(|(&id, entry)| match &entry.stage {
+        Stage::Ready(ready) if entry.session == store.session => Some(ready.preview(id)),
+        _ => None,
+    }))
+}
+
+#[tauri::command]
+pub(crate) fn pending_recording(
+    store: ProjectStore,
+    inbox: State<'_, RecordingInbox>,
+) -> Result<Option<RecordingPreview>, String> {
+    pending(&store, &inbox)
+}
+
+fn save_pending(
+    store: &ProjectStore,
+    inbox: &RecordingInbox,
+    id: Uuid,
     folder_id: Option<Uuid>,
-) -> Result<RenderedSource, String> {
-    let ffmpeg = files::find_tool(&store.app_data, "ffmpeg").ok_or("FFmpeg를 찾을 수 없습니다.")?;
-    let recording = inbox
-        .0
-        .lock()
-        .map_err(|_| "녹화 파일을 열 수 없습니다.")?
-        .remove(&id)
-        .ok_or("저장할 녹화를 찾을 수 없습니다.")?;
-    let (recording, result) = run_io(move || {
-        let result = if recording.input.path().parent() == Some(store.media_dir().as_path()) {
-            recording.finish(&store, &ffmpeg, folder_id)
-        } else {
-            Err("다른 프로젝트의 녹화입니다.".into())
-        };
-        Ok((recording, result))
-    })
-    .await?;
+    ranges: &[RecordingRange],
+    progress: impl FnMut(usize, usize),
+) -> Result<SavedRecording, String> {
+    let entry = inbox.take(store, id)?;
+    let result = match &entry.stage {
+        Stage::Ready(ready) => ready.save(store, folder_id, ranges, progress),
+        Stage::Capturing(_) => Err("녹화 미리보기를 준비한 후 저장해 주세요.".into()),
+    };
     if result.is_err() {
-        inbox
-            .0
-            .lock()
-            .map_err(|_| "녹화 파일을 열 수 없습니다.")?
-            .insert(id, recording);
+        inbox.lock()?.insert(id, entry);
     }
     result
 }
 
-#[tauri::command]
-pub(crate) fn discard_recording(inbox: State<'_, RecordingInbox>, id: Uuid) -> Result<(), String> {
-    inbox
-        .0
-        .lock()
-        .map_err(|_| "녹화 파일을 열 수 없습니다.")?
-        .remove(&id);
-    Ok(())
+pub(crate) fn save_with_progress(
+    app: &AppHandle,
+    store: &ProjectStore,
+    inbox: &RecordingInbox,
+    id: Uuid,
+    folder_id: Option<Uuid>,
+    ranges: &[RecordingRange],
+) -> Result<SavedRecording, String> {
+    let mut started = false;
+    save_pending(store, inbox, id, folder_id, ranges, |current, total| {
+        started = true;
+        let _ = app.emit(
+            "cutroom-recording-progress",
+            serde_json::json!({ "id":id, "current":current, "total":total }),
+        );
+    })
+    .inspect_err(|error| {
+        // A competing request rejected before claiming the take must not unlock the dialog.
+        if started {
+            let _ = app.emit(
+                "cutroom-recording-save-failed",
+                serde_json::json!({ "id":id, "error":error }),
+            );
+        }
+    })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[tauri::command]
+pub(crate) async fn finish_recording(
+    app: AppHandle,
+    store: ProjectStore,
+    inbox: State<'_, RecordingInbox>,
+    id: Uuid,
+    folder_id: Option<Uuid>,
+    ranges: Vec<RecordingRange>,
+) -> Result<SavedRecording, String> {
+    let inbox = inbox.inner().clone();
+    run_io(move || save_with_progress(&app, &store, &inbox, id, folder_id, &ranges)).await
+}
 
-    #[test]
-    #[ignore = "Run with CUTROOM_TEST_TOOLS pointing to FFmpeg"]
-    fn recording_chunks_finalize_as_seekable_mp4_sources() {
-        let root = tempfile::tempdir().unwrap();
-        let store = ProjectStore::new(root.path().into());
-        let tools = std::path::PathBuf::from(std::env::var_os("CUTROOM_TEST_TOOLS").unwrap());
-        let exe = tools.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
-        let probe = tools.join(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
-        let cases = [
-            (Container::Mp4, Audio::None),
-            (Container::Mp4, Audio::Aac),
-            (Container::Webm, Audio::Opus),
-            (Container::Matroska, Audio::Pcm),
-            (Container::Webm, Audio::Pcm),
-        ];
-        for (container, audio) in cases {
-            let with_audio = audio != Audio::None;
-            let mut cmd = files::media_command(&exe);
-            cmd.args(["-v", "error", "-f", "lavfi", "-i", "color=s=96x64:r=10"]);
-            if with_audio {
-                cmd.args([
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "sine=frequency=440",
-                    "-c:a",
-                    match audio {
-                        Audio::Aac => "aac",
-                        Audio::Pcm => "pcm_s16le",
-                        Audio::Opus => "libopus",
-                        Audio::None => unreachable!(),
-                    },
-                ]);
-            }
-            match container {
-                Container::Mp4 => cmd.args([
-                    "-c:v",
-                    "libx264",
-                    "-bf",
-                    "0",
-                    "-f",
-                    "mp4",
-                    "-movflags",
-                    "frag_keyframe+empty_moov",
-                ]),
-                Container::Matroska => cmd.args(["-c:v", "libx264", "-bf", "0", "-f", "matroska"]),
-                Container::Webm => cmd.args([
-                    "-c:v",
-                    "libvpx",
-                    "-f",
-                    if audio == Audio::Pcm {
-                        "matroska"
-                    } else {
-                        "webm"
-                    },
-                ]),
-            };
-            let encoded = cmd.args(["-t", "1", "pipe:1"]).output().unwrap();
-            assert!(encoded.status.success());
-            let mut recording = Recording {
-                container,
-                audio,
-                input: staged_file(&store, ".tmp").unwrap(),
-                offset: 0,
-            };
-            assert!(recording.append(1, &[0]).is_err());
-            for chunk in encoded.stdout.chunks(128) {
-                recording.append(recording.offset, chunk).unwrap();
-            }
-            if !with_audio {
-                recording.audio = Audio::Aac;
-                assert!(recording.finish(&store, &exe, None).is_err());
-                recording.audio = Audio::None;
-            }
-            let saved = recording.finish(&store, &exe, None).unwrap();
-            let asset = store
-                .load()
-                .unwrap()
-                .assets
-                .into_iter()
-                .find(|a| a.id == saved.asset_id)
-                .unwrap();
-            assert_eq!(asset.extension, "mp4");
-            let output = asset.path_in(&store.media_dir());
-            let inspected = files::inspect_asset(&output, &asset.name, Some(&probe)).unwrap();
-            assert_eq!(inspected.has_audio, with_audio);
-            assert_eq!(asset.has_audio, with_audio);
-            if with_audio {
-                let pcm = files::media_command(&exe)
-                    .args(["-v", "error", "-i"])
-                    .arg(&output)
-                    .args(["-map", "0:a:0", "-f", "s16le", "-"])
-                    .output()
-                    .unwrap();
-                assert!(
-                    pcm.status.success()
-                        && pcm
-                            .stdout
-                            .chunks_exact(2)
-                            .any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 200)
-                );
-            }
-            assert!((950..1200).contains(&inspected.duration_ms.unwrap()));
-        }
-        assert_eq!(store.load().unwrap().assets.len(), cases.len());
-    }
+#[tauri::command]
+pub(crate) fn discard_recording(
+    store: ProjectStore,
+    inbox: State<'_, RecordingInbox>,
+    id: Uuid,
+) -> Result<(), String> {
+    inbox.take(&store, id)?;
+    Ok(())
 }

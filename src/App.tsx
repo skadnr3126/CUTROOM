@@ -1,5 +1,7 @@
 import { SharedGuidelines } from "./editor/SharedGuidelines";
+import { SharedSkills } from "./editor/SharedSkills";
 import { useSharedLibrary } from "./editor/useSharedLibrary";
+import { useProjectGroup } from "./editor/sharedGroups";
 import { captureExternalDrop, type ExternalDrop } from "./editor/dropTree";
 import { useEffect, useRef, useState } from "react";
 import { useSceneRename } from "./editor/SceneTitleInput";
@@ -36,21 +38,24 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
   const [sceneId, setSceneId] = useState<string | null>(null);
   const [recordingTrack, setRecordingTrack] = useState<MediaStreamTrack | null>(null);
   const [folderView, setFolderView] = useState<string | null>(null);
-  const [sourceId, setSourceId] = useState<string | null>(null);
+  const [sourceSelection, setSourceSelection] = useState<{ id: string; groupId?: string } | null>(null);
   const [mode, setMode] = useState<"timeline" | "source">("timeline");
   const [selectionVersion, bumpSelection] = useState(0);
   const [timelineJump, setTimelineJump] = useState<ScriptJump | null>(null);
   const [drafts, setDrafts] = useState<Record<string, NoteDraft>>({});
   const confirmingRemoval = useRef(false);
   const project = view?.project ?? emptyProject;
-  const shared = useSharedLibrary(view?.mediaExtensions ?? [], setNotice);
+  const { value: group, error: groupError, refresh: refreshGroup } = useProjectGroup();
+  const shared = useSharedLibrary(group, view?.mediaExtensions ?? [], setNotice);
   const folders = project.folders ?? [];
   const activeFolder = folders.some(f => f.id === folderView) ? folderView : null;
   const script = useScriptDraft(project.scenes, session);
   const writing = useSceneScriptAutosave(session.id, project.scenes, !!view, saveSceneScript);
   const scene = project.scenes.find((entry) => entry.id === sceneId) ?? project.scenes[0] ?? null;
-  const source = (shared.scope === "shared" ? shared.entries : project.assets)
-    .find(entry => entry.id === sourceId && !entry.removedFromBin) ?? null;
+  const selectionGroupId = shared.scope === "shared" ? group?.id : undefined;
+  const source = sourceSelection?.groupId === selectionGroupId
+    ? (shared.scope === "shared" ? shared.entries : project.assets).find(entry => entry.id === sourceSelection?.id && !entry.removedFromBin) ?? null
+    : null;
   const scriptStatus = writing.failures.size ? "대본 저장 확인 필요" : writing.drafts.size ? "대본 저장 대기 중" : null;
   const activity = [task ?? scriptStatus, shared.activity, recordingTrack && "화면 녹화 중"].filter(Boolean).join(" · ");
   useEffect(() => { if (session.notice) setNotice({text:session.notice}); }, [session]);
@@ -87,7 +92,7 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
   }
 
   function chooseSource(id: string) {
-    setSourceId(id);
+    setSourceSelection({ id, groupId: selectionGroupId });
     setMode("source");
   }
 
@@ -259,7 +264,9 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
           </form>
         </div>
         <div className="studio-actions">
-          <SharedGuidelines />
+          {groupError && <button className="button compact" title={groupError} onClick={() => void refreshGroup()}>공유 그룹 다시 불러오기</button>}
+          <SharedGuidelines group={group} expectedProjectGroup />
+          <SharedSkills group={group} expectedProjectGroup />
           <span className={"local-state" + (activity ? " working" : "")} role="status" aria-live="polite" aria-atomic="true">
             <i aria-hidden="true" />{activity || (view ? "이 기기에 저장" : "프로젝트 열기")}
           </span>
@@ -277,8 +284,8 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
       </div>}
       <EditorLayout>
         <Stage sharedLibrary={shared} onPlaceShared={async (target, asset, atMs, track, audioTarget) => {
-          if (!asset.sharedSourceId) return false;
-          const result = await edit({ type:"placeSharedSource", sharedSourceId:asset.sharedSourceId, sceneId:target.id,
+          if (!asset.sharedSourceId || !group) return false;
+          const result = await edit({ type:"placeSharedSource", groupId:group.id, sharedSourceId:asset.sharedSourceId, sceneId:target.id,
             expected:target.revision, atMs:Math.round(atMs), track, audioTarget, clipId:crypto.randomUUID() });
           if (result) setMode("timeline");
           return !!result;
@@ -286,7 +293,8 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
           importFiles: (files, id) => void importToBin(files, id) }} recordingTrack={recordingTrack} project={project} mediaDir={view?.mediaDir ?? ""} scene={scene} selectionVersion={selectionVersion} source={source} mode={source ? mode : "timeline"} onMode={setMode}
           editPoints={view?.editPoints ?? []} onEditPoint={action => { void edit(action); }}
           onBgmChange={clips => { void edit({type:"setBgm", expected:project.bgm ?? [], clips}); }}
-          captureActive={captureBusy} captureControls={<CaptureControls onActivity={setCaptureBusy} onPreview={setRecordingTrack} busy={busy} ffmpegAvailable={!!view?.exportAvailable} onSave={id => saveRecording(id, activeFolder)}
+          captureActive={captureBusy} captureControls={<CaptureControls onActivity={setCaptureBusy} onPreview={setRecordingTrack} busy={busy} ffmpegAvailable={!!view?.exportAvailable}
+            saveError={notice?.error ? notice.text : undefined} onSave={(id, ranges) => saveRecording(id, ranges, activeFolder)}
             onCapture={() => void captureRegion(activeFolder).then(id => { if (id) chooseSource(id); })} />}
           onChooseScene={(id) => { chooseScene(id, false); setTimelineJump({ sceneId: id }); }} onChooseSource={chooseSource} busy={busy}
           onChangePlacement={changePlacement}
@@ -314,7 +322,7 @@ function Editor({session, initialSeek}: {session:ProjectSession; initialSeek?:Ed
           onRelinkSource={relinkSource}
           onRemoveSources={async (ids) => {
             if (!await edit({ type: "removeSources", ids })) return false;
-            setSourceId(current => current && ids.includes(current) ? null : current);
+            setSourceSelection(current => current && !current.groupId && ids.includes(current.id) ? null : current);
             return true;
           }}
           onImport={() => void importToBin()}

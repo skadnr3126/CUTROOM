@@ -84,8 +84,12 @@ pub(super) struct SourceRange {
 }
 
 pub(super) struct RenderedClip {
-    file: NamedTempFile,
-    asset: Asset,
+    pub(super) file: NamedTempFile,
+    pub(super) asset: Asset,
+}
+
+pub(super) fn seconds(ms: u64) -> String {
+    format!("{}.{:03}", ms / 1000, ms % 1000)
 }
 
 impl RenderedClip {
@@ -201,12 +205,31 @@ impl ProjectStore {
             end,
         } = *range;
         let asset = project.asset(asset_id)?;
-        let seconds = |ms: u64| format!("{}.{:03}", ms / 1000, ms % 1000);
         let stem = std::path::Path::new(&asset.name)
             .file_stem()
             .and_then(|stem| stem.to_str())
             .unwrap_or("영상");
         let name = format!("{stem} ({}–{}초).mp4", seconds(start), seconds(end));
+        self.render_video_range(
+            &asset.path_in(&self.media_dir()),
+            &name,
+            start,
+            end,
+            asset.has_audio,
+        )
+    }
+
+    pub(super) fn render_video_range(
+        &self,
+        input_path: &Path,
+        name: &str,
+        start: u64,
+        end: u64,
+        has_audio: bool,
+    ) -> Result<RenderedClip, String> {
+        if start >= end {
+            return Err("저장할 영상 구간을 확인해 주세요.".into());
+        }
         let ffmpeg =
             find_tool(&self.app_data, "ffmpeg").ok_or("클립을 저장하려면 FFmpeg가 필요합니다.")?;
         let probe = find_tool(&self.app_data, "ffprobe");
@@ -214,7 +237,6 @@ impl ProjectStore {
             .suffix(".mp4")
             .tempfile_in(self.media_dir())
             .map_err(|_| "임시 영상 파일을 만들 수 없습니다.")?;
-        let input_path = asset.path_in(&self.media_dir());
         let encode = |options: &[&str]| -> Result<Asset, String> {
             let result = media_command(&ffmpeg)
                 .args([
@@ -228,7 +250,7 @@ impl ProjectStore {
                     &seconds(start),
                     "-i",
                 ])
-                .arg(&input_path)
+                .arg(input_path)
                 .args([
                     "-t",
                     &seconds(end - start),
@@ -242,14 +264,14 @@ impl ProjectStore {
                     "1",
                 ])
                 .args(options)
-                .args(["-c:a", "aac", "-movflags", "+faststart"])
+                .args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
                 .arg(output.path())
                 .output()
                 .map_err(|_| "FFmpeg를 시작할 수 없습니다.")?;
             if !result.status.success() {
                 return Err("선택한 구간을 MP4로 저장할 수 없습니다.".into());
             }
-            inspect_asset(output.path(), &name, probe.as_deref())
+            inspect_asset(output.path(), name, probe.as_deref())
         };
         let accelerated = probe
             .as_ref()
@@ -259,7 +281,7 @@ impl ProjectStore {
                 saved
                     .duration_ms
                     .is_some_and(|ms| ms > 0 && ms.abs_diff(end - start) <= 100)
-                    && (!asset.has_audio || saved.has_audio)
+                    && (!has_audio || saved.has_audio)
             });
         let mut saved = match accelerated {
             Some(saved) => saved,
@@ -267,7 +289,7 @@ impl ProjectStore {
         };
         saved.duration_ms = saved.duration_ms.or(Some(end - start));
         if probe.is_none() {
-            saved.has_audio = asset.has_audio;
+            saved.has_audio = has_audio;
         }
         Ok(RenderedClip {
             file: output,
